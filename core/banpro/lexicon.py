@@ -24,10 +24,10 @@ class LexiconStore:
         self.global_ban_words = self._load_global_ban_words()
 
     @staticmethod
-    def _clean_words(words) -> list[str]:
+    def _clean_words(words, *, warn: bool = True) -> list[str]:
         cleaned = normalize_and_dedupe_strings(str(word) for word in words)
         single_chars = [word for word in cleaned if len(word) == 1]
-        if single_chars:
+        if single_chars and warn:
             # 单字词匹配范围过宽，加载时直接剔除并只提示一次，避免每条消息重复告警
             logger.warning(f"已忽略单字禁词以避免过度匹配: {'、'.join(single_chars)}")
         return [word for word in cleaned if len(word) > 1]
@@ -41,7 +41,14 @@ class LexiconStore:
         if data is None:
             logger.warning("读取全局禁词失败，已回退内置禁词")
             return list(self.builtin_ban_words)
-        return self._clean_words(data.get("words", []) if isinstance(data, dict) else data)
+        raw = data.get("words", []) if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            raw = []
+        # 历史全局词表可能含单字/重复项：静默清理并回写，避免每次启动重复告警
+        cleaned = self._clean_words(raw, warn=False)
+        if len(cleaned) != len(raw):
+            save_json_atomic(path, {"words": cleaned})
+        return cleaned
 
     def _save_global_ban_words(self, words: list[str]) -> None:
         self.global_ban_words = self._clean_words(words)

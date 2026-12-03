@@ -8,7 +8,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
 
-from ..utils import extract_messages, get_ats
+from ..utils import extract_messages, resolve_target_ids
 
 
 class RecallHandle:
@@ -25,8 +25,11 @@ class RecallHandle:
             except Exception:
                 return "我无权撤回这条消息"
             return None
+        # 真实 @ 或纯文本 @ 都支持；只 @bot/@全体 时仍按旧行为撤回 bot 自己的消息
+        target_ids = await resolve_target_ids(event, include_reply=False)
         if any(isinstance(seg, At) for seg in chain):
-            target_ids = get_ats(event) or [event.get_self_id()]
+            target_ids = target_ids or [event.get_self_id()]
+        if target_ids:
             target_ids = {str(uid) for uid in target_ids}
 
             parts = event.get_message_str().split()

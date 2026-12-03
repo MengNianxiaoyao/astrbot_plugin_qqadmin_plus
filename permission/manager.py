@@ -21,7 +21,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 
 from ..config import PluginConfig
 from ..data import QQAdminDB
-from ..utils import TTLCache, get_ats, get_group_member, get_nickname, get_target_ids
+from ..utils import TTLCache, get_group_member, get_nickname, resolve_target_ids
 from .levels import PermLevel, evaluate_perm
 
 
@@ -109,7 +109,7 @@ class PermissionManager:
             explicit_targets = target_ids
         elif check_at:
             # 引用目标只在“目标可由引用指定”的命令里参与校验，避免无关命令回复消息就被拦
-            explicit_targets = get_target_ids(event) if check_quote else get_ats(event)
+            explicit_targets = await resolve_target_ids(event, include_reply=check_quote)
         else:
             explicit_targets = []
         # 仅需成员的 Bot 命令不查询 Bot 资料（bot_level 是合成的成员等级），
@@ -202,6 +202,22 @@ def _service_for(plugin_instance: Any) -> PermissionManager | None:
     return service if isinstance(service, PermissionManager) else None
 
 
+async def _run(
+    func: Callable[..., AsyncGenerator[Any, Any] | Awaitable[Any]],
+    plugin_instance: Any,
+    event: AiocqhttpMessageEvent,
+    *args: Any,
+    **kwargs: Any,
+) -> AsyncGenerator[Any, Any]:
+    """执行被装饰方法：异步生成器逐个透传，普通协程 await 后丢弃返回值。"""
+    result = func(plugin_instance, event, *args, **kwargs)
+    if inspect.isasyncgen(result):
+        async for item in result:
+            yield item
+    else:
+        await cast(Awaitable[Any], result)
+
+
 def private_only(message: str):
     """仅私聊入口：群聊直接拒绝，不进入权限取数，避免普通成员触发越权惩罚。
 
@@ -222,11 +238,8 @@ def private_only(message: str):
                 yield event.plain_result(message)
                 event.stop_event()
                 return
-            if inspect.isasyncgenfunction(func):
-                async for item in func(plugin_instance, event, *args, **kwargs):
-                    yield item
-            else:
-                await cast(Awaitable[Any], func(plugin_instance, event, *args, **kwargs))
+            async for item in _run(func, plugin_instance, event, *args, **kwargs):
+                yield item
 
         return wrapper
 
@@ -284,11 +297,8 @@ def perm_required(
                     yield event.plain_result("该命令不支持私聊使用，请在群聊中使用")
                     event.stop_event()
                     return
-                if inspect.isasyncgenfunction(func):
-                    async for item in func(plugin_instance, event, *args, **kwargs):
-                        yield item
-                else:
-                    await cast(Awaitable[Any], func(plugin_instance, event, *args, **kwargs))
+                async for item in _run(func, plugin_instance, event, *args, **kwargs):
+                    yield item
                 return
 
             # 固定成员可用的公开命令：不读用户权限配置；Bot 仅需成员的直接放行，
@@ -301,11 +311,8 @@ def perm_required(
                     yield event.plain_result(f"我没{bot_perm}权限")
                     event.stop_event()
                     return
-                if inspect.isasyncgenfunction(func):
-                    async for item in func(plugin_instance, event, *args, **kwargs):
-                        yield item
-                else:
-                    await cast(Awaitable[Any], func(plugin_instance, event, *args, **kwargs))
+                async for item in _run(func, plugin_instance, event, *args, **kwargs):
+                    yield item
                 return
 
             # 判断权限
@@ -318,11 +325,8 @@ def perm_required(
                 return
 
             # 执行原始方法
-            if inspect.isasyncgenfunction(func):
-                async for item in func(plugin_instance, event, *args, **kwargs):
-                    yield item
-            else:
-                await cast(Awaitable[Any], func(plugin_instance, event, *args, **kwargs))
+            async for item in _run(func, plugin_instance, event, *args, **kwargs):
+                yield item
 
         return wrapper
 

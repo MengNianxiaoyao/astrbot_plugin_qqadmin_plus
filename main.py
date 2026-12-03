@@ -58,7 +58,7 @@ class QQAdminPlugin(Star):
 
     # ---------- 基础群管：禁言 / 名片 / 头衔 / 踢 / 精华 / 撤回 / 公告 ----------
     @filter.command("禁言")
-    @perm_required_for("set_group_ban")
+    @perm_required_for
     async def set_group_ban(self, event: AiocqhttpMessageEvent, ban_time=None):
         """禁言 <秒数> @群友"""
         result = await self.app.normal.set_group_ban(event, ban_time)
@@ -67,7 +67,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("解禁")
-    @perm_required_for("cancel_group_ban")
+    @perm_required_for
     async def cancel_group_ban(self, event: AiocqhttpMessageEvent):
         """解禁 @群友"""
         result = await self.app.normal.set_group_ban(event, ban_time=0)
@@ -76,7 +76,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("全禁", alias={"全员禁言", "群全员禁言"})
-    @perm_required_for("set_group_whole_ban")
+    @perm_required_for
     async def set_group_whole_ban(self, event: AiocqhttpMessageEvent, enable: bool | str = True):
         """全禁 开/关, 开启或关闭群全员禁言"""
         enable = parse_bool(enable, default=True)
@@ -86,21 +86,21 @@ class QQAdminPlugin(Star):
             yield event.plain_result(result)
 
     @filter.command("改名")
-    @perm_required_for("set_group_card")
+    @perm_required_for
     async def set_group_card(self, event: AiocqhttpMessageEvent, target_card: str | int = ""):
         """改名 <新昵称> @user"""
         if result := await self.app.normal.set_group_card(event, target_card=target_card):
             yield event.plain_result(result)
 
     @filter.command("改头衔", alias={"头衔"})
-    @perm_required_for("set_group_special_title")
+    @perm_required_for
     async def set_group_special_title(self, event: AiocqhttpMessageEvent, special_title: str | int = ""):
         """改头衔 <新头衔> @群友"""
         if result := await self.app.normal.set_group_special_title(event, special_title=special_title):
             yield event.plain_result(result)
 
     @filter.command("申请头衔", alias={"我要头衔"})
-    @perm_required_for("set_group_special_title_me")
+    @perm_required_for
     async def set_group_special_title_me(self, event: AiocqhttpMessageEvent, special_title: str | int = ""):
         """申请头衔 <新头衔>（只能给自己设置）"""
         # 公开命令任何成员都可用，目标必须固定为发送者，否则 @ 他人即可越权改别人的头衔
@@ -114,70 +114,70 @@ class QQAdminPlugin(Star):
             yield event.plain_result(result)
 
     @filter.command("踢了")
-    @perm_required_for("set_group_kick")
+    @perm_required_for
     async def set_group_kick(self, event: AiocqhttpMessageEvent):
         """踢了@群友"""
         if result := await self.app.normal.set_group_kick(event):
             yield event.plain_result(result)
 
     @filter.command("群拉黑")
-    @perm_required_for("set_group_block")
+    @perm_required_for
     async def set_group_block(self, event: AiocqhttpMessageEvent):
         """群拉黑@群友"""
         if result := await self.app.normal.set_group_block(event):
             yield event.plain_result(result)
 
     @filter.command("上管", alias={"设置管理员"})
-    @perm_required_for("set_group_admin")
+    @perm_required_for
     async def set_group_admin(self, event: AiocqhttpMessageEvent):
         """上管@群友，将群友设为管理员"""
         if result := await self.app.normal.set_group_admin(event, enable=True):
             yield event.plain_result(result)
 
     @filter.command("下管", alias={"取消管理员"})
-    @perm_required_for("cancel_group_admin")
+    @perm_required_for
     async def cancel_group_admin(self, event: AiocqhttpMessageEvent):
         """下管@群友，取消群友的管理员身份"""
         if result := await self.app.normal.set_group_admin(event, enable=False):
             yield event.plain_result(result)
 
     @filter.command("设精", alias={"设为精华"})
-    @perm_required_for("set_essence_msg")
+    @perm_required_for
     async def set_essence_msg(self, event: AiocqhttpMessageEvent):
         """(引用消息)设精, 将消息设为群精华"""
         if result := await self.app.normal.set_essence_msg(event, enable=True):
             yield event.plain_result(result)
 
     @filter.command("移精", alias={"移除精华"})
-    @perm_required_for("delete_essence_msg")
+    @perm_required_for
     async def delete_essence_msg(self, event: AiocqhttpMessageEvent):
         """(引用消息)移精，将消息移除群精华"""
         if result := await self.app.normal.set_essence_msg(event, enable=False):
             yield event.plain_result(result)
 
     @filter.command("群精华", alias={"查看群精华"})
-    @perm_required_for("get_essence_msg_list")
+    @perm_required_for
     async def get_essence_msg_list(self, event: AiocqhttpMessageEvent):
         """查看群精华"""
         if result := await self.app.normal.get_essence_msg_list(event):
             yield event.plain_result(result)
 
     @filter.command("设置群头像")
-    @perm_required_for("set_group_portrait")
+    @perm_required_for
     async def set_group_portrait(self, event: AiocqhttpMessageEvent):
         """(引用图片)设置群头像"""
         if result := await self.app.normal.set_group_portrait(event):
             yield event.plain_result(result)
 
     @filter.command("设置群名")
-    @perm_required_for("set_group_name")
+    @perm_required_for
     async def set_group_name(self, event: AiocqhttpMessageEvent, group_name: str | int | None = None):
         """设置群名 <新群名>"""
         if result := await self.app.normal.set_group_name(event, group_name):
             yield event.plain_result(result)
 
     @filter.command("撤回")
-    @perm_required_for("delete_msg")
+    @perm_required_for
     async def delete_msg(self, event: AiocqhttpMessageEvent):
         """(引用消息)撤回 | 撤回 <@群友> <消息数量>"""
         if result := await self.app.recall.delete_msg(event):
@@ -185,14 +185,14 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("发布群公告")
-    @perm_required_for("send_group_notice")
+    @perm_required_for
     async def send_group_notice(self, event: AiocqhttpMessageEvent):
         """(引用图片)发布群公告 <文字内容>"""
         if result := await self.app.notice.send_group_notice(event):
             yield event.plain_result(result)
 
     @filter.command("群公告", alias={"查看群公告"})
-    @perm_required_for("get_group_notice")
+    @perm_required_for
     async def get_group_notice(self, event: AiocqhttpMessageEvent):
         """查看群公告"""
         if result := await self.app.notice.get_group_notice(event):
@@ -212,49 +212,49 @@ class QQAdminPlugin(Star):
         await self.app.banpro.spamming_ban(event)
 
     @filter.command("投票禁言")
-    @perm_required_for("start_vote_mute")
+    @perm_required_for
     async def start_vote_mute(self, event: AiocqhttpMessageEvent, ban_time: int | None = None):
         "投票禁言 <秒数> @群友"
         if result := await self.app.banpro.start_vote_mute(event, ban_time):
             yield event.plain_result(result)
 
     @filter.command("赞同禁言")
-    @perm_required_for("agree_vote_mute")
+    @perm_required_for
     async def agree_vote_mute(self, event: AiocqhttpMessageEvent):
         """同意执行当前禁言投票"""
         if result := await self.app.banpro.vote_mute(event, agree=True):
             yield event.plain_result(result)
 
     @filter.command("反对禁言")
-    @perm_required_for("disagree_vote_mute")
+    @perm_required_for
     async def disagree_vote_mute(self, event: AiocqhttpMessageEvent):
         """反对执行当前禁言投票"""
         if result := await self.app.banpro.vote_mute(event, agree=False):
             yield event.plain_result(result)
 
     @filter.command("取消投票")
-    @perm_required_for("cancel_vote_mute")
+    @perm_required_for
     async def cancel_vote_mute(self, event: AiocqhttpMessageEvent):
         """取消当前群正在进行的投票"""
         if result := await self.app.banpro.cancel_vote_mute(event):
             yield event.plain_result(result)
 
     @filter.command("投票踢人")
-    @perm_required_for("start_vote_kick")
+    @perm_required_for
     async def start_vote_kick(self, event: AiocqhttpMessageEvent):
         "投票踢人 @群友"
         if result := await self.app.banpro.start_vote_kick(event):
             yield event.plain_result(result)
 
     @filter.command("赞同踢人")
-    @perm_required_for("agree_vote_kick")
+    @perm_required_for
     async def agree_vote_kick(self, event: AiocqhttpMessageEvent):
         """同意执行当前踢出投票"""
         if result := await self.app.banpro.vote_mute(event, agree=True):
             yield event.plain_result(result)
 
     @filter.command("反对踢人")
-    @perm_required_for("disagree_vote_kick")
+    @perm_required_for
     async def disagree_vote_kick(self, event: AiocqhttpMessageEvent):
         """反对执行当前踢出投票"""
         if result := await self.app.banpro.vote_mute(event, agree=False):
@@ -262,7 +262,7 @@ class QQAdminPlugin(Star):
 
     @filter.command("开启宵禁")
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
-    @perm_required_for("start_curfew")
+    @perm_required_for
     async def start_curfew(
         self,
         event: AiocqhttpMessageEvent,
@@ -275,7 +275,7 @@ class QQAdminPlugin(Star):
 
     @filter.command("关闭宵禁")
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
-    @perm_required_for("stop_curfew")
+    @perm_required_for
     async def stop_curfew(self, event: AiocqhttpMessageEvent):
         """关闭本群的宵禁任务"""
         if result := await self.app.curfew.stop_curfew(event):
@@ -284,14 +284,14 @@ class QQAdminPlugin(Star):
     # ---------- 抽奖（业务在 core/lottery/） ----------
     @filter.command("发起抽奖")
     @private_only("请私聊机器人发送「发起抽奖」使用（仅 Bot 管理员）")
-    @perm_required_for("start_lottery")
+    @perm_required_for
     async def start_lottery(self, event: AiocqhttpMessageEvent):
         """私聊 Bot 管理员发起抽奖（奖品/开奖方式/份数/参与群/门槛）"""
         await self.app.lottery.start_lottery(event)
         event.stop_event()
 
     @filter.command("参与抽奖", alias={"参加抽奖"})
-    @perm_required_for("join_lottery")
+    @perm_required_for
     async def join_lottery(self, event: AiocqhttpMessageEvent):
         """参与本群正在进行的抽奖"""
         for text in await self.app.lottery.join_lottery(event):
@@ -299,7 +299,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("抽奖查询", alias={"查询抽奖"})
-    @perm_required_for("query_lottery")
+    @perm_required_for
     async def query_lottery(self, event: AiocqhttpMessageEvent, keyword: str = "", index: int | None = None):
         """查询进行中的抽奖、上次结果或往期记录"""
         for text in await self.app.lottery.query_lottery(event, keyword, index):
@@ -307,7 +307,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("立即开奖", alias={"马上开奖"})
-    @perm_required_for("draw_lottery")
+    @perm_required_for
     async def draw_lottery(self, event: AiocqhttpMessageEvent):
         """立即结束本群抽奖并开奖"""
         for text in await self.app.lottery.draw_now(event):
@@ -315,7 +315,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("取消抽奖", alias={"结束抽奖"})
-    @perm_required_for("cancel_lottery")
+    @perm_required_for
     async def cancel_lottery(self, event: AiocqhttpMessageEvent):
         """取消本群进行中的抽奖（不发奖、不留记录）"""
         for text in await self.app.lottery.cancel_lottery(event):
@@ -332,14 +332,14 @@ class QQAdminPlugin(Star):
 
     # ---------- 进群审批（业务在 core/join/*） ----------
     @filter.command("批准", alias={"同意进群"})
-    @perm_required_for("agree_add_group")
+    @perm_required_for
     async def agree_add_group(self, event: AiocqhttpMessageEvent, extra: str = ""):
         "批准进群申请"
         if result := await self.app.join.agree_add_group(event, extra):
             yield event.plain_result(result)
 
     @filter.command("驳回", alias={"拒绝进群", "不批准"})
-    @perm_required_for("refuse_add_group")
+    @perm_required_for
     async def refuse_add_group(self, event: AiocqhttpMessageEvent, extra: str = ""):
         "驳回进群申请"
         if result := await self.app.join.refuse_add_group(event, extra):
@@ -353,14 +353,14 @@ class QQAdminPlugin(Star):
 
     # ---------- 群友管理 / 群文件 ----------
     @filter.command("群友信息")
-    @perm_required_for("get_group_member_list")
+    @perm_required_for
     async def get_group_member_list(self, event: AiocqhttpMessageEvent):
         "查看群友信息"
         for text in await self.app.member.get_group_member_list(event):
             yield event.plain_result(text)
 
     @filter.command("清理群友")
-    @perm_required_for("clear_group_member")
+    @perm_required_for
     async def clear_group_member(
         self,
         event: AiocqhttpMessageEvent,
@@ -371,7 +371,7 @@ class QQAdminPlugin(Star):
         await self.app.member.clear_group_member(event, inactive_days, under_level)
 
     @filter.command("上传群文件")
-    @perm_required_for("upload_group_file")
+    @perm_required_for
     async def upload_group_file(
         self,
         event: AiocqhttpMessageEvent,
@@ -382,7 +382,7 @@ class QQAdminPlugin(Star):
             yield event.plain_result(result)
 
     @filter.command("删除群文件")
-    @perm_required_for("delete_group_file")
+    @perm_required_for
     async def delete_group_file(
         self,
         event: AiocqhttpMessageEvent,
@@ -393,7 +393,7 @@ class QQAdminPlugin(Star):
             yield event.plain_result(result)
 
     @filter.command("查看群文件")
-    @perm_required_for("view_group_file")
+    @perm_required_for
     async def view_group_file(
         self,
         event: AiocqhttpMessageEvent,
@@ -403,9 +403,9 @@ class QQAdminPlugin(Star):
         if result := await self.app.file.view_group_file(event, path):
             yield event.plain_result(result)
 
-    # ---------- LLM 工具（门禁由 COMMAND_SPECS 的 llm_tool 列派生，业务与群聊命令复用同一 Handle） ----------
+    # ---------- LLM 工具（门禁与同名命令共用 COMMAND_SPECS 一行，业务复用同一 Handle） ----------
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_ban")
+    @llm_guarded_for
     async def llm_set_group_ban(
         self,
         event: AiocqhttpMessageEvent,
@@ -421,7 +421,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_ban(event, ban_time=duration, target_id=user_id)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_card")
+    @llm_guarded_for
     async def llm_set_group_card(
         self,
         event: AiocqhttpMessageEvent,
@@ -437,7 +437,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_card(event, target_id=target_id, target_card=target_card)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_special_title")
+    @llm_guarded_for
     async def llm_set_group_special_title(
         self,
         event: AiocqhttpMessageEvent,
@@ -453,7 +453,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_special_title(event, target_id=target_id, special_title=special_title)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_whole_ban")
+    @llm_guarded_for
     async def llm_set_group_whole_ban(
         self,
         event: AiocqhttpMessageEvent,
@@ -467,7 +467,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_whole_ban(event, enable)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_kick")
+    @llm_guarded_for
     async def llm_set_group_kick(
         self,
         event: AiocqhttpMessageEvent,
@@ -481,7 +481,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_kick(event, target_id=target_id)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_block")
+    @llm_guarded_for
     async def llm_set_group_block(
         self,
         event: AiocqhttpMessageEvent,
@@ -495,7 +495,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_block(event, target_id=target_id)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_essence_msg")
+    @llm_guarded_for
     async def llm_set_essence_msg(
         self,
         event: AiocqhttpMessageEvent,
@@ -511,7 +511,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_essence_msg(event, enable=enable, message_id=message_id)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_get_essence_msg_list")
+    @llm_guarded_for
     async def llm_get_essence_msg_list(
         self,
         event: AiocqhttpMessageEvent,
@@ -523,7 +523,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.get_essence_msg_list(event)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_name")
+    @llm_guarded_for
     async def llm_set_group_name(
         self,
         event: AiocqhttpMessageEvent,
@@ -537,7 +537,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_name(event, group_name)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_set_group_portrait")
+    @llm_guarded_for
     async def llm_set_group_portrait(
         self,
         event: AiocqhttpMessageEvent,
@@ -551,7 +551,7 @@ class QQAdminPlugin(Star):
         return await self.app.normal.set_group_portrait(event, image_url=image_url)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_send_group_notice")
+    @llm_guarded_for
     async def llm_send_group_notice(
         self,
         event: AiocqhttpMessageEvent,
@@ -567,7 +567,7 @@ class QQAdminPlugin(Star):
         return await self.app.notice.send_group_notice(event, content=content, image_url=image_url)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_get_group_notice")
+    @llm_guarded_for
     async def llm_get_group_notice(
         self,
         event: AiocqhttpMessageEvent,
@@ -579,7 +579,7 @@ class QQAdminPlugin(Star):
         return await self.app.notice.get_group_notice(event)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_upload_group_file")
+    @llm_guarded_for
     async def llm_upload_group_file(
         self,
         event: AiocqhttpMessageEvent,
@@ -593,7 +593,7 @@ class QQAdminPlugin(Star):
         return await self.app.file.upload_group_file(event, path)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_delete_group_file")
+    @llm_guarded_for
     async def llm_delete_group_file(
         self,
         event: AiocqhttpMessageEvent,
@@ -607,7 +607,7 @@ class QQAdminPlugin(Star):
         return await self.app.file.delete_group_file(event, path)
 
     @filter.llm_tool()
-    @llm_guarded_for("llm_view_group_file")
+    @llm_guarded_for
     async def llm_view_group_file(
         self,
         event: AiocqhttpMessageEvent,

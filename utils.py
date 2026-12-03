@@ -198,6 +198,78 @@ def get_target_ids(event: AiocqhttpMessageEvent) -> list[str]:
     return [replyer_id] if replyer_id else []
 
 
+_QQ_TOKEN_RE = re.compile(r"\d{5,12}")
+
+
+def _at_token_end(rest: str, end: int) -> bool:
+    """@ 后紧跟字母或数字，说明是更长名字的一部分，不算命中。"""
+    nxt = rest[end : end + 1]
+    return not nxt or not nxt.isalnum()
+
+
+async def _resolve_plain_at_ids(event: AiocqhttpMessageEvent) -> list[str]:
+    """把纯文本 @昵称 / @QQ 解析成群友 QQ；未命中、同名或歧义时返回空。"""
+    text = (event.get_message_str() or "").replace("＠", "@")
+    gid = event.get_group_id()
+    if "@" not in text or not str(gid).isdigit():
+        return []
+    try:
+        members = extract_list(await event.bot.get_group_member_list(group_id=int(gid)))
+    except Exception as e:
+        logger.debug(f"纯文本 @ 解析获取群成员失败({gid}): {e}")
+        return []
+
+    bot_id = str(event.get_self_id())
+    member_ids: set[str] = set()
+    name_uids: dict[str, set[str]] = {}
+    for member in members or []:
+        uid = str(member.get("user_id") or "")
+        if not uid.isdigit() or uid == bot_id:
+            continue
+        member_ids.add(uid)
+        for field in ("card", "nickname"):
+            name = str(member.get(field) or "").strip()
+            if name:
+                name_uids.setdefault(name, set()).add(uid)
+
+    # 同名多人无法判断，直接剔除；长名优先，避免“张三”抢在“张三丰”前面
+    names = {name: next(iter(uids)) for name, uids in name_uids.items() if len(uids) == 1}
+    ordered = sorted(names, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, ordered))) if ordered else None
+
+    found: list[str] = []
+    for hit in re.finditer("@", text):
+        rest = text[hit.end() :]
+        match = (pattern.match(rest) if pattern else None) or _QQ_TOKEN_RE.match(rest)
+        if not match or not _at_token_end(rest, match.end()):
+            continue
+        token = match.group(0)
+        uid = names.get(token) or (token if token in member_ids else "")
+        if uid and uid not in found:
+            found.append(uid)
+    return found
+
+
+async def resolve_target_ids(event: AiocqhttpMessageEvent, *, include_reply: bool = True) -> list[str]:
+    """解析操作目标：真实 @ → 引用发送者 → 纯文本 @昵称/@QQ，结果按事件缓存。
+
+    权限校验与业务处理共用一次群成员查询。
+    """
+    cache_attr = "_qqadmin_targets_reply" if include_reply else "_qqadmin_targets_at"
+    cached = getattr(event, cache_attr, None)
+    if cached is not None:
+        return list(cached)
+
+    tids = get_target_ids(event) if include_reply else get_ats(event)
+    if not tids:
+        tids = await _resolve_plain_at_ids(event)
+    try:
+        setattr(event, cache_attr, tids)
+    except Exception:
+        pass
+    return list(tids)
+
+
 def unwrap_data(result: Any) -> Any:
     """解开 OneBot 响应外层的 ``{"data": ...}`` 包裹。
 

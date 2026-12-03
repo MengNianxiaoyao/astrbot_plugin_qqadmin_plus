@@ -16,14 +16,12 @@ from .levels import PermLevel, evaluate_perm
 from .manager import PermissionManager, perm_required, private_only
 from .specs import (
     COMMAND_SPECS,
-    CommandSpec,
     llm_guarded_for,
     perm_required_for,
 )
 
 __all__ = [
     "COMMAND_SPECS",
-    "CommandSpec",
     "PermLevel",
     "PermissionManager",
     "evaluate_perm",

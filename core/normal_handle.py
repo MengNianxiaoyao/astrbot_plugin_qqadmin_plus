@@ -14,7 +14,9 @@ from astrbot.core.utils.quoted_message_parser import extract_quoted_message_imag
 
 from ..config import PluginConfig
 from ..data import QQAdminDB, QQAdminGlobalList
-from ..utils import format_time, get_nickname, get_target_ids, unwrap_data
+from ..utils import format_time, get_nickname, resolve_target_ids, unwrap_data
+
+_TARGET_HINT = "（请使用真正的 @ 或引用其消息）"
 
 
 class NormalHandle:
@@ -45,9 +47,10 @@ class NormalHandle:
             ban_time = self.cfg.get_ban_time_with_range(group_config.get("random_ban_time"), None)
         else:
             ban_time = self.cfg.get_ban_time_with_range(group_config.get("random_ban_time"), ban_time)
-        tids = [target_id] if target_id else get_target_ids(event)
+        tids = [target_id] if target_id else await resolve_target_ids(event)
         if not tids:
-            return "未指定要禁言的用户"
+            return f"未指定要禁言的用户{_TARGET_HINT}"
+        action = "解除禁言" if ban_time == 0 else "禁言"
         results = []
         for tid in tids:
             try:
@@ -56,10 +59,14 @@ class NormalHandle:
                     user_id=int(tid),
                     duration=ban_time,
                 )
-                results.append(f"用户[{tid}]已被解除禁言" if ban_time == 0 else f"用户[{tid}]已被禁言{ban_time}秒")
+                if ban_time == 0:
+                    target_name = await get_nickname(event, user_id=tid)
+                    results.append(f"{target_name}（{tid}）已被解除禁言")
+                else:
+                    results.append(f"用户[{tid}]已被禁言{ban_time}秒")
             except Exception as e:
-                logger.warning(f"禁言用户{tid}失败: {e}")
-                results.append(f"用户[{tid}]禁言失败")
+                logger.warning(f"{action}用户{tid}失败: {e}")
+                results.append(f"用户[{tid}]{action}失败")
         return "\n".join(results)
 
     async def set_group_whole_ban(self, event: AiocqhttpMessageEvent, enable: bool):
@@ -76,7 +83,9 @@ class NormalHandle:
         target_id: str | int = "",
         target_card: str | int = "",
     ):
-        tids = ([target_id] if target_id else get_target_ids(event)) or [event.get_sender_id()]
+        tids = [target_id] if target_id else await resolve_target_ids(event)
+        if not tids:
+            return f"未指定要设置群昵称的用户{_TARGET_HINT}"
         results = []
         for tid in tids:
             try:
@@ -92,7 +101,7 @@ class NormalHandle:
             except Exception as e:
                 logger.warning(f"设置用户{tid}群昵称失败: {e}")
                 results.append(f"用户[{tid}]群昵称设置失败")
-        return "\n".join(results) if results else "未指定要设置群昵称的用户"
+        return "\n".join(results)
 
     async def set_group_special_title(
         self,
@@ -102,7 +111,9 @@ class NormalHandle:
     ):
         if special_title and len(str(special_title)) > 6:
             return "头衔长度不能超过6个字符"
-        tids = ([target_id] if target_id else get_target_ids(event)) or [event.get_sender_id()]
+        tids = [target_id] if target_id else await resolve_target_ids(event)
+        if not tids:
+            return f"未指定要设置头衔的用户{_TARGET_HINT}"
         results = []
         for tid in tids:
             try:
@@ -119,10 +130,12 @@ class NormalHandle:
             except Exception as e:
                 logger.warning(f"设置用户{tid}头衔失败: {e}")
                 results.append(f"用户[{tid}]头衔设置失败")
-        return "\n".join(results) if results else "未指定要设置头衔的用户"
+        return "\n".join(results)
 
     async def set_group_kick(self, event: AiocqhttpMessageEvent, target_id: str | int = ""):
-        tids = [target_id] if target_id else get_target_ids(event)
+        tids = [target_id] if target_id else await resolve_target_ids(event)
+        if not tids:
+            return f"未指定要踢出的用户{_TARGET_HINT}"
         results = []
         for tid in tids:
             try:
@@ -136,10 +149,12 @@ class NormalHandle:
             except Exception as e:
                 logger.warning(f"踢出用户{tid}失败: {e}")
                 results.append(f"用户[{tid}]踢出失败")
-        return "\n".join(results) if results else "未指定要踢出的用户"
+        return "\n".join(results)
 
     async def set_group_block(self, event: AiocqhttpMessageEvent, target_id: str | int = ""):
-        tids = [target_id] if target_id else get_target_ids(event)
+        tids = [target_id] if target_id else await resolve_target_ids(event)
+        if not tids:
+            return f"未指定要拉黑的用户{_TARGET_HINT}"
         results = []
         for tid in tids:
             try:
@@ -158,11 +173,11 @@ class NormalHandle:
             except Exception as e:
                 logger.warning(f"拉黑用户{tid}失败: {e}")
                 results.append(f"用户[{tid}]拉黑失败")
-        return "\n".join(results) if results else "未指定要拉黑的用户"
+        return "\n".join(results)
 
     async def set_group_admin(self, event: AiocqhttpMessageEvent, enable: bool):
         results = []
-        for tid in get_target_ids(event):
+        for tid in await resolve_target_ids(event):
             try:
                 target_name = await get_nickname(event, user_id=tid)
                 await event.bot.set_group_admin(group_id=int(event.get_group_id()), user_id=int(tid), enable=enable)
@@ -171,7 +186,7 @@ class NormalHandle:
             except Exception as e:
                 logger.warning(f"操作用户{tid}管理员身份失败: {e}")
                 results.append(f"用户[{tid}]管理员操作失败")
-        return "\n".join(results) if results else "未指定要操作的用户"
+        return "\n".join(results) if results else f"未指定要操作的用户{_TARGET_HINT}"
 
     async def set_essence_msg(
         self,

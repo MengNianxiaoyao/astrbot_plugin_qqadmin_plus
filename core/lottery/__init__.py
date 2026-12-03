@@ -14,7 +14,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 )
 
 from ...config import PluginConfig, get_plugin_timezone
-from ...utils import get_ats, get_group_member, safe_int
+from ...utils import get_group_member, resolve_target_ids, safe_int
 from .engine import LotteryEngine
 from .lottery_store import LotteryStore
 from .models import MAX_HISTORY, STORE_VERSION, Lottery, finished_reason
@@ -269,7 +269,7 @@ class LotteryHandle:
     ) -> list[str]:
         await self.ensure_ready()
         group_id = event.get_group_id()
-        targets = get_ats(event)
+        targets = await resolve_target_ids(event, include_reply=False)
         keyword = str(keyword or "").strip()
         history = self.history.get(group_id, [])
 

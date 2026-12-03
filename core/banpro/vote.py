@@ -13,7 +13,7 @@ from ...config import PluginConfig
 from ...data import QQAdminDB
 from ...permission.levels import PermLevel
 from ...permission.manager import PermissionManager
-from ...utils import get_nickname, get_target_ids, safe_int
+from ...utils import get_nickname, resolve_target_ids, safe_int
 
 
 class VoteSession:
@@ -107,9 +107,9 @@ class VoteSession:
 
     async def _start_vote(self, event, kind: str, ban_time: int | None = None) -> str | None:
         vote_name, _ = self._vote_label(kind)
-        target_ids = get_target_ids(event)
+        target_ids = await resolve_target_ids(event)
         if not target_ids:
-            return None
+            return "未指定要投票的用户（请使用真正的 @ 或引用其消息）"
         target_id = target_ids[0]
         group_id = event.get_group_id()
         group_config = self.db.get_group_snapshot(group_id)
