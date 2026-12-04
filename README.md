@@ -8,13 +8,13 @@ _✨ QQ群管插件 ✨_
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.29.0-orange.svg)](https://github.com/Soulter/AstrBot)
-[![Original](https://img.shields.io/badge/Original-Zhalslar-blue.svg)](https://github.com/Zhalslar/astrbot_plugin_qqadmin)
+[![Original](https://img.shields.io/badge/Original-Zhalstar-blue.svg)](https://github.com/Zhalstar/astrbot_plugin_qqadmin)
 
 </div>
 
 ## 🤝 介绍
 
-- 基于 OneBot（仅 `aiocqhttp` 平台）接口的 QQ 群管理插件，本项目 Fork 自原项目 [Zhalslar/astrbot_plugin_qqadmin](https://github.com/Zhalslar/astrbot_plugin_qqadmin)，现由 [MengNianxiaoyao/astrbot_plugin_qqadmin_plus](https://github.com/MengNianxiaoyao/astrbot_plugin_qqadmin_plus) 维护并持续迭代。
+- 基于 OneBot（仅 `aiocqhttp` 平台）接口的 QQ 群管理插件，本项目 Fork 自原项目 [Zhalstar/astrbot_plugin_qqadmin](https://github.com/Zhalstar/astrbot_plugin_qqadmin)，现由 [MengNianxiaoyao/astrbot_plugin_qqadmin_plus](https://github.com/MengNianxiaoyao/astrbot_plugin_qqadmin_plus) 维护并持续迭代。
 - 功能覆盖：禁言 / 全员禁言 / 踢人 / 拉黑 / 改群名片 / 改头衔 / 设管理员 / 设精华 / 撤回 / 改群头像 / 改群名 / 群公告 / 群文件 / 宵禁 / 投票禁言 / 投票踢人 / 抽奖 / 违禁词与刷屏自动处理 / 进群审核 / 欢迎与退群通知 / 群友清理等。
 - 三种使用方式：群聊命令、前端配置面板（默认群模板 + 按群独立配置）、LLM 工具（部分高频操作已注册，可被 AI 调用，且内置权限校验）。
 - 权限体系：超管 > 群主 > 管理员 > 成员，各指令的最低使用等级可在配置面板 `perms` 中按群调整。
@@ -41,7 +41,7 @@ permission/        等级判定、权限元数据与命令/LLM 装饰器
 web.py             面板 HTTP 路由
 page_service.py    面板校验与落库
 utils.py           JSON、文本、下载、QQ 事件与 OneBot 响应工具
-pages/             前端面板静态资源
+views/             AstrBot 插件视图（views/<name>/index.html）
 ```
 
 > AstrBot 在导入插件时按 Handler 的 `__module__` 归属插件，因此所有 `@filter.*` 方法必须留在入口 `main.py`；子包只放业务实现，避免把命令注册搬进 `core/` 后 Handler 不执行。
@@ -127,7 +127,7 @@ pages/             前端面板静态资源
 
 ### 前端面板说明
 
-在 AstrBot 管理后台插件页点击本插件 Logo 进入详情页，在插件行为/页面入口中打开“群管面板”，即可进入群管面板（插件可视化视图 `pages/settings`，前端经 bridge 调用后端 API，鉴权由 Dashboard 统一处理；`pages/` 目录可兼容 AstrBot 4.29 及以上）。
+在 AstrBot 管理后台插件页点击本插件 Logo 进入详情页，在插件行为/页面入口中打开“群管面板”，即可进入群管面板（插件视图 `views/settings`，由 `metadata.yaml` 的 `views` 声明；前端经 bridge 调用后端 API，鉴权由 Dashboard 统一处理）。
 
 #### 群配置
 
@@ -162,7 +162,7 @@ pages/             前端面板静态资源
 
 ## 🙏 致谢 / 原项目
 
-- 原项目：[Zhalslar/astrbot_plugin_qqadmin](https://github.com/Zhalslar/astrbot_plugin_qqadmin) —— 本插件的核心功能与指令体系源自该项目，感谢原作者的开源贡献。
+- 原项目：[Zhalstar/astrbot_plugin_qqadmin](https://github.com/Zhalstar/astrbot_plugin_qqadmin) —— 本插件的核心功能与指令体系源自该项目，感谢原作者的开源贡献。
 - 本项目（Plus 版）在原项目基础上重构了配置体系（默认群模板 + 按群独立配置 + SQLite 存储）、权限体系（四档权限 + 按群 `perms` 覆盖）、前端配置面板、LLM 工具注册以及进群审核 / 违禁词 / 宵禁等能力的增强。
 
 ## 👥 贡献指南
