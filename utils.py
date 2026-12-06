@@ -59,7 +59,12 @@ async def get_group_member(
     timeout_secs: float = 10.0,
     no_cache: bool = False,
 ) -> dict:
-    """取群成员资料（等级/头衔/名片）；超时或失败返回空 dict。"""
+    """取群成员资料（等级/头衔/名片）；超时、接口失败或成员不存在返回空 dict。
+
+    OneBot 查不到成员时返回 ``{"status": "failed", "retcode": 200, "data": null,
+    "message": "群成员未找到"}`` 而不抛异常，必须按空结果处理，否则调用方会把
+    失败响应当成成员资料（例如误判“已在群里”、抽奖门槛显示 0 级）。
+    """
     gid = str(group_id or "")
     uid = str(user_id or "")
     if client is None or not gid.isdigit() or not uid.isdigit():
@@ -82,6 +87,7 @@ async def get_group_member(
     except Exception as e:
         logger.debug(f"获取群成员资料失败({gid}/{uid}): {e}")
         return {}
+    info = unwrap_data(info)
     return info if isinstance(info, dict) else {}
 
 
@@ -275,12 +281,20 @@ def unwrap_data(result: Any) -> Any:
 
     标准 aiocqhttp 的 ``call_action`` 已返回 data 字段本体；个别实现或二次封装
     仍返回完整响应体。统一在此解开，避免同一兼容判断散落在各业务模块。
-    data 为非 dict/list（如 None）时不解，按原结果返回。
+    失败响应（``status`` 为 failed/error、``retcode`` 非 0、``data`` 为 null）一律
+    返回 ``{}``，调用方按“没有数据”处理，不会把失败信息当成业务数据。
     """
-    if isinstance(result, dict):
-        data = result.get("data")
-        if isinstance(data, dict | list):
-            return data
+    if not isinstance(result, dict):
+        return result
+    if result.get("status") in {"failed", "error"}:
+        return {}
+    if "retcode" in result and str(result.get("retcode")) != "0":
+        return {}
+    data = result.get("data")
+    if isinstance(data, dict | list):
+        return data
+    if "data" in result and data is None:
+        return {}
     return result
 
 
