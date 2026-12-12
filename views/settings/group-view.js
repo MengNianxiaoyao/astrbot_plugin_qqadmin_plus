@@ -5,8 +5,17 @@ const ROLE_BADGE_META = {
   unknown: { icon: "？", text: "未知" },
 };
 
+const DEFAULT_GROUP_LABELS = {
+  __default__: "全局默认配置",
+  __account_default__: "本账号默认配置",
+};
+
+function groupDisplayName(group) {
+  return group?.group_name || DEFAULT_GROUP_LABELS[group?.group_id] || `群 ${group?.group_id || ""}`;
+}
+
 function buildGroupRoleBadge(group) {
-  // 默认群是配置模板，没有身份概念，不出徽标
+  // 默认配置是模板，没有身份概念，不出徽标
   if (group?.is_default_group) {
     return null;
   }
@@ -64,8 +73,21 @@ export function renderGroupCards({
   root.classList.remove("empty-state");
 
   const fragment = document.createDocumentFragment();
+  const showSections = groups.some((group) => group.is_default_group);
+  let currentSection = null;
 
   groups.forEach((group) => {
+    if (showSections) {
+      const section = group.is_default_group ? "template" : "chat";
+      if (section !== currentSection) {
+        const heading = document.createElement("div");
+        heading.className = "group-section-title";
+        heading.textContent = section === "template" ? "默认配置" : "群聊";
+        fragment.appendChild(heading);
+        currentSection = section;
+      }
+    }
+
     const card = document.createElement("article");
     card.className = "group-card";
     card.dataset.groupId = String(group.group_id ?? "");
@@ -82,7 +104,7 @@ export function renderGroupCards({
         avatar.src = FALLBACK_AVATAR;
       }
     };
-    avatar.alt = `${group.group_name} 群头像`;
+    avatar.alt = `${groupDisplayName(group)} 群头像`;
     avatar.loading = "lazy";
     avatar.decoding = "async";
     card.appendChild(avatar);
@@ -95,7 +117,7 @@ export function renderGroupCards({
 
     const name = document.createElement("div");
     name.className = "group-card-name";
-    name.textContent = group.group_name || `群 ${group.group_id}`;
+    name.textContent = groupDisplayName(group);
     title.appendChild(name);
 
     const roleBadge = buildGroupRoleBadge(group);
@@ -111,11 +133,11 @@ export function renderGroupCards({
     idSpan.className = "group-card-id";
     const infoSpan = document.createElement("span");
     if (group.is_account_default_group) {
-      idSpan.textContent = "本账号默认";
-      infoSpan.textContent = "本账号新群继承这里的配置";
+      idSpan.textContent = "本账号";
+      infoSpan.textContent = "仅本账号使用";
     } else if (group.is_default_group) {
-      idSpan.textContent = "全局默认";
-      infoSpan.textContent = "所有账号新群继承这里的配置";
+      idSpan.textContent = "全局";
+      infoSpan.textContent = "所有账号共用";
     } else {
       idSpan.textContent = String(group.group_id);
       infoSpan.textContent = formatMemberText(group);
@@ -145,7 +167,10 @@ export function renderGroupCards({
 
 export function renderGroupDetailHeader(els, payload) {
   const info = payload.group_info || {};
-  els.currentGroupName.textContent = info.group_name || `群 ${payload.group_id}`;
+  els.currentGroupName.textContent = groupDisplayName({
+    group_name: info.group_name,
+    group_id: payload.group_id,
+  });
   if (els.currentGroupMeta) {
     const memberText = formatMemberText(info);
     const groupId = payload.group_id && !payload.is_default_group ? `群号 ${payload.group_id}` : "";

@@ -1,5 +1,7 @@
 """词表模块：内置/全局禁词文件 IO 与命中执法。"""
 
+from pathlib import Path
+
 from astrbot.api import logger
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
@@ -8,7 +10,7 @@ from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 
 from ...config import PluginConfig
 from ...data import QQAdminDB
-from ...utils import is_group_admin, load_json, save_json_atomic
+from ...utils import account_storage_dir, is_group_admin, load_json, save_json_atomic
 
 
 class LexiconStore:
@@ -21,7 +23,8 @@ class LexiconStore:
         self.builtin_ban_data = builtin if isinstance(builtin, dict) else {}
         self.builtin_ban_version = str(self.builtin_ban_data.get("lastUpdateDate", "未知"))
         self.builtin_ban_words = self._clean_words(self.builtin_ban_data.get("words", []))
-        self.global_ban_words = self._load_global_ban_words()
+        # account -> 该账号的全局禁词；文件在 data/<bot QQ>/global_ban_words.json
+        self._global_cache: dict[str, list[str]] = {}
 
     @staticmethod
     def _clean_words(words, *, warn: bool = True) -> list[str]:
@@ -32,45 +35,75 @@ class LexiconStore:
             logger.warning(f"已忽略单字禁词以避免过度匹配: {'、'.join(single_chars)}")
         return [word for word in cleaned if len(word) > 1]
 
-    def _load_global_ban_words(self) -> list[str]:
-        path = self.cfg.global_ban_lexicon_path
-        if not path.exists():
-            self._save_global_ban_words(self.builtin_ban_words)
-            return list(self.builtin_ban_words)
-        data = load_json(path, None)
-        if data is None:
-            logger.warning("读取全局禁词失败，已回退内置禁词")
-            return list(self.builtin_ban_words)
-        raw = data.get("words", []) if isinstance(data, dict) else data
+    def _global_path(self, account: str) -> Path:
+        return account_storage_dir(self.cfg.data_dir, account) / "global_ban_words.json"
+
+    def _parse_words(self, raw) -> list[str]:
+        if isinstance(raw, dict):
+            raw = raw.get("words", [])
         if not isinstance(raw, list):
             raw = []
-        # 历史全局词表可能含单字/重复项：静默清理并回写，避免每次启动重复告警
-        cleaned = self._clean_words(raw, warn=False)
-        if len(cleaned) != len(raw):
-            save_json_atomic(path, {"words": cleaned})
-        return cleaned
+        return self._clean_words(raw, warn=False)
 
-    def _save_global_ban_words(self, words: list[str]) -> None:
-        self.global_ban_words = self._clean_words(words)
-        save_json_atomic(self.cfg.global_ban_lexicon_path, {"words": self.global_ban_words})
+    def _legacy_words(self, raw, account: str) -> list:
+        if isinstance(raw, list):
+            return raw
+        if not isinstance(raw, dict):
+            return []
+        if isinstance(raw.get("accounts"), dict):
+            raw = raw["accounts"]
+        if isinstance(raw.get("words"), list):
+            return raw["words"]
+        values = raw.get(account, raw.get("", []))
+        return values if isinstance(values, list) else []
 
-    def get_global_ban_words(self) -> list[str]:
-        return list(self.global_ban_words)
+    def _read_global(self, account: str) -> list[str]:
+        path = self._global_path(account)
+        if path.exists():
+            return self._parse_words(load_json(path, None))
+        legacy = self.cfg.global_ban_lexicon_path
+        if not legacy.exists():
+            words = list(self.builtin_ban_words)
+        else:
+            raw = load_json(legacy, None)
+            if raw is None:
+                logger.warning("读取全局禁词失败，已回退内置禁词")
+                words = list(self.builtin_ban_words)
+            else:
+                words = self._clean_words(self._legacy_words(raw, account), warn=False)
+        # 首次读取时把旧数据落到账号文件夹，完成懒迁移
+        save_json_atomic(path, {"words": words})
+        return words
 
-    def get_available_builtin_ban_words(self) -> list[str]:
-        global_words = set(self.global_ban_words)
+    def _effective(self, account: str = "") -> list[str]:
+        account = str(account or "")
+        if account not in self._global_cache:
+            self._global_cache[account] = self._read_global(account)
+        return list(self._global_cache[account])
+
+    def get_global_ban_words(self, account: str = "") -> list[str]:
+        return self._effective(account)
+
+    def get_available_builtin_ban_words(self, account: str = "") -> list[str]:
+        global_words = set(self._effective(account))
         return [word for word in self.builtin_ban_words if word not in global_words]
 
-    def set_global_ban_words(self, words: list[str]) -> list[str]:
-        self._save_global_ban_words(words)
-        return self.get_global_ban_words()
+    def set_global_ban_words(self, words: list[str], account: str = "") -> list[str]:
+        account = str(account or "")
+        values = self._clean_words(words)
+        save_json_atomic(self._global_path(account), {"words": values})
+        self._global_cache[account] = values
+        return list(values)
 
-    def import_builtin_ban_words(self, words: list[str]) -> list[str]:
+    def import_builtin_ban_words(self, words: list[str], account: str = "") -> list[str]:
         builtin_words = set(self.builtin_ban_words)
-        return self.set_global_ban_words(self.global_ban_words + [word for word in words if word in builtin_words])
+        return self.set_global_ban_words(
+            self._effective(account) + [word for word in words if word in builtin_words],
+            account,
+        )
 
-    def restore_builtin_ban_words(self) -> list[str]:
-        return self.set_global_ban_words(self.builtin_ban_words)
+    def restore_builtin_ban_words(self, account: str = "") -> list[str]:
+        return self.set_global_ban_words(self.builtin_ban_words, account)
 
     @staticmethod
     def find_hit(message: str, ban_words: list[str]) -> str | None:
@@ -100,9 +133,9 @@ class LexiconStore:
                 event.stop_event()
                 return
 
-        # 检测内置违禁词
+        # 检测内置违禁词（按当前账号的全局词表）
         if snapshot.get("builtin_ban", False):
-            if await self.check_ban_words(event, self.global_ban_words):
+            if await self.check_ban_words(event, self._effective(account)):
                 event.stop_event()
                 return
 

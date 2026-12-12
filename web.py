@@ -260,33 +260,35 @@ class QQAdminWebController:
         return self._jsonify({"ok": True, "message": "Group config reset", "data": result})
 
     async def page_get_global_lists(self):
-        data = await self.service.get_global_lists()
+        data = await self.service.get_global_lists(self._account(self._query()))
         return self._jsonify({"ok": True, "data": data})
 
     async def page_update_global_list(self):
         payload = await self._json_body()
         list_type = payload.get("type", "")
         items = payload.get("items", [])
-        result = await self.service.update_global_list(list_type, items)
+        result = await self.service.update_global_list(list_type, items, self._account(payload))
         return self._jsonify(
             {"ok": True, "message": f"全局{'白名单' if list_type == 'allow' else '黑名单'}已更新", "data": result}
         )
 
     async def page_get_global_ban_words(self):
-        return self._jsonify({"ok": True, "data": await self.service.get_global_ban_words()})
+        data = await self.service.get_global_ban_words(self._account(self._query()))
+        return self._jsonify({"ok": True, "data": data})
 
     async def page_update_global_ban_words(self):
         payload = await self._json_body()
-        words = await self.service.update_global_ban_words(payload.get("words", []))
+        words = await self.service.update_global_ban_words(payload.get("words", []), self._account(payload))
         return self._jsonify({"ok": True, "message": "全局禁词已更新", "data": words})
 
     async def page_import_builtin_ban_words(self):
         payload = await self._json_body()
-        words = await self.service.import_builtin_ban_words(payload.get("words", []))
+        words = await self.service.import_builtin_ban_words(payload.get("words", []), self._account(payload))
         return self._jsonify({"ok": True, "message": "内置禁词已导入", "data": words})
 
     async def page_restore_builtin_ban_words(self):
-        words = await self.service.restore_builtin_ban_words()
+        payload = await self._json_body()
+        words = await self.service.restore_builtin_ban_words(self._account(payload))
         return self._jsonify({"ok": True, "message": "已恢复内置禁词", "data": words})
 
     async def page_get_pending(self):

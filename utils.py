@@ -52,6 +52,13 @@ def save_json_atomic(path: Path, data: Any, indent: int | None = 2) -> None:
     temp.replace(path)
 
 
+def account_storage_dir(data_dir: Path, account: str) -> Path:
+    """账号级配置目录：data/<bot QQ>/；空/非法账号回退 data 根目录。"""
+    name = str(account or "").strip()
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_")
+    return Path(data_dir) / safe if safe else Path(data_dir)
+
+
 async def get_group_member(
     client: Any,
     group_id: str | int | None,
@@ -142,16 +149,16 @@ async def send_lines(
 
 
 async def resolve_allow_ids(db, global_list, gid: str, account: str) -> list:
-    """取本群进群白名单（全局开关开启时返回全局白名单）"""
+    """取本群进群白名单（全局开关开启时返回该账号的全局白名单）"""
     if await db.get(gid, "use_global_allow", False, account=account):
-        return list(global_list.get("allow"))
+        return list(global_list.get("allow", account))
     return await db.get(gid, "allow_ids", [], account=account)
 
 
 async def resolve_block_ids(db, global_list, gid: str, account: str) -> list:
-    """取本群进群黑名单（全局开关开启时返回全局黑名单）"""
+    """取本群进群黑名单（全局开关开启时返回该账号的全局黑名单）"""
     if await db.get(gid, "use_global_block", False, account=account):
-        return list(global_list.get("block"))
+        return list(global_list.get("block", account))
     return await db.get(gid, "block_ids", [], account=account)
 
 

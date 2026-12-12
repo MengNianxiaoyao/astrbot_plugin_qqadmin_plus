@@ -232,6 +232,18 @@ textarea {
     padding: 20px;
 }
 
+.group-section-title {
+    margin: 4px 2px -2px;
+    color: var(--faint);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.group-section-title:not(:first-child) {
+    margin-top: 10px;
+}
+
 .sidebar-foot {
     display: flex;
     flex-wrap: wrap;

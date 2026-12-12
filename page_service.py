@@ -119,7 +119,7 @@ class QQAdminPageService:
             raise ValueError("没有可用的插件账号，请先连接机器人后刷新")
         return value
 
-    def _default_group_summary(self, group_id: str = DEFAULT_GROUP_ID, name: str = "全局默认群") -> dict[str, Any]:
+    def _default_group_summary(self, group_id: str = DEFAULT_GROUP_ID, name: str = "全局默认配置") -> dict[str, Any]:
         """默认群共用的群信息骨架（列表条目与详情里的 group_info 共用）。"""
         return {
             "group_id": group_id,
@@ -143,7 +143,7 @@ class QQAdminPageService:
     def get_account_default_group_entry(self, account: str) -> dict[str, Any]:
         """当前账号的默认模板：未自定义时显示全局模板的副本。"""
         return {
-            **self._default_group_summary(ACCOUNT_DEFAULT_GROUP_ID, "本账号默认群"),
+            **self._default_group_summary(ACCOUNT_DEFAULT_GROUP_ID, "本账号默认配置"),
             "bot_role": "unknown",
             "is_default_group": True,
             "is_account_default_group": True,
@@ -350,34 +350,34 @@ class QQAdminPageService:
         await self.db.set_account_default(account, sanitized)
         return self.get_account_default_group_config(account)
 
-    async def get_global_lists(self) -> dict[str, list[str]]:
-        return {name: self.global_list.get(name) for name in ("allow", "block")}
+    async def get_global_lists(self, account: str = "") -> dict[str, list[str]]:
+        return {name: self.global_list.get(name, account) for name in ("allow", "block")}
 
-    async def update_global_list(self, list_type: str, items: list[str]) -> list[str]:
+    async def update_global_list(self, list_type: str, items: list[str], account: str = "") -> list[str]:
         if not isinstance(items, list):
             raise ValueError("items must be a list")
         cleaned = normalize_and_dedupe_strings(str(item) for item in items if str(item).strip().isdigit())
-        return await self.global_list.set(list_type, cleaned)
+        return await self.global_list.set(list_type, cleaned, account)
 
-    async def get_global_ban_words(self) -> dict[str, list[str]]:
+    async def get_global_ban_words(self, account: str = "") -> dict[str, list[str]]:
         return {
-            "global": self.banpro.get_global_ban_words(),
-            "builtin": self.banpro.get_available_builtin_ban_words(),
+            "global": self.banpro.get_global_ban_words(account),
+            "builtin": self.banpro.get_available_builtin_ban_words(account),
             "builtin_version": self.banpro.builtin_ban_version,
         }
 
-    async def update_global_ban_words(self, words: list[str]) -> list[str]:
+    async def update_global_ban_words(self, words: list[str], account: str = "") -> list[str]:
         if not isinstance(words, list):
             raise ValueError("words must be a list")
-        return self.banpro.set_global_ban_words(words)
+        return self.banpro.set_global_ban_words(words, account)
 
-    async def import_builtin_ban_words(self, words: list[str]) -> list[str]:
+    async def import_builtin_ban_words(self, words: list[str], account: str = "") -> list[str]:
         if not isinstance(words, list):
             raise ValueError("words must be a list")
-        return self.banpro.import_builtin_ban_words(words)
+        return self.banpro.import_builtin_ban_words(words, account)
 
-    async def restore_builtin_ban_words(self) -> list[str]:
-        return self.banpro.restore_builtin_ban_words()
+    async def restore_builtin_ban_words(self, account: str = "") -> list[str]:
+        return self.banpro.restore_builtin_ban_words(account)
 
     def _require_join_state(self) -> JoinState:
         if self.join_state is None:

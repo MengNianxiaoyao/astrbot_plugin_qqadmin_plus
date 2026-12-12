@@ -152,7 +152,7 @@ class JoinReviewer:
     async def add_to_block(self, gid: str, uid: str, account: str):
         """向群黑名单或全局黑名单添加用户（根据 use_global_block 判断）"""
         if await self.db.get(gid, "use_global_block", False, account=account):
-            await self.global_list.add("block", uid)
+            await self.global_list.add("block", uid, account)
         else:
             await self.db.add(gid, "block_ids", uid, account=account)
 

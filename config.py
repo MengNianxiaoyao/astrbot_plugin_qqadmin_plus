@@ -142,6 +142,7 @@ class PluginConfig(ConfigNode):
         self.data_dir = StarTools.get_data_dir(self.plugin_name)
         self.schema = self._load_schema()
 
+        # 旧版单库路径：只用于把历史数据迁移到 data/<bot QQ>/groups.db
         self.db_path = self.data_dir / f"qqadmin_data_v{self._db_version}.db"
         self.ban_lexicon_path = self.plugin_dir / "SensitiveLexicon.json"
         self.global_ban_lexicon_path = self.data_dir / "global_ban_words.json"

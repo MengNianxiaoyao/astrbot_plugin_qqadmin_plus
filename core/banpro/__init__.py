@@ -34,20 +34,20 @@ class BanproHandle:
 
     # -----------词表-----------------
 
-    def get_global_ban_words(self) -> list[str]:
-        return self.lexicon.get_global_ban_words()
+    def get_global_ban_words(self, account: str = "") -> list[str]:
+        return self.lexicon.get_global_ban_words(account)
 
-    def get_available_builtin_ban_words(self) -> list[str]:
-        return self.lexicon.get_available_builtin_ban_words()
+    def get_available_builtin_ban_words(self, account: str = "") -> list[str]:
+        return self.lexicon.get_available_builtin_ban_words(account)
 
-    def set_global_ban_words(self, words: list[str]) -> list[str]:
-        return self.lexicon.set_global_ban_words(words)
+    def set_global_ban_words(self, words: list[str], account: str = "") -> list[str]:
+        return self.lexicon.set_global_ban_words(words, account)
 
-    def import_builtin_ban_words(self, words: list[str]) -> list[str]:
-        return self.lexicon.import_builtin_ban_words(words)
+    def import_builtin_ban_words(self, words: list[str], account: str = "") -> list[str]:
+        return self.lexicon.import_builtin_ban_words(words, account)
 
-    def restore_builtin_ban_words(self) -> list[str]:
-        return self.lexicon.restore_builtin_ban_words()
+    def restore_builtin_ban_words(self, account: str = "") -> list[str]:
+        return self.lexicon.restore_builtin_ban_words(account)
 
     async def on_ban_words(self, event: AiocqhttpMessageEvent):
         await self.lexicon.on_ban_words(event)

@@ -107,7 +107,7 @@ function showToast(message, type = "success") {
 }
 
 function buildGroupFormValues(groupPayload) {
-  // 跟随默认时后端返回的已是该账号的有效默认模板；默认群模板本身就是当前值
+  // 跟随默认时后端返回的已是该账号的有效默认配置；默认配置本身就是当前值
   return groupPayload?.config || {};
 }
 
@@ -126,19 +126,19 @@ function updateGroupActionState() {
   const isAccountDefault = Boolean(currentGroup?.is_account_default_group);
   const isFollowingDefault = Boolean(currentGroup?.config?.[FOLLOW_DEFAULT_KEY]);
 
-  // 账号默认模板可以“恢复为全局默认”；全局默认模板不支持重置
+  // 账号默认配置可以“恢复为全局默认”；全局默认配置不支持重置
   els.resetGroupBtn.disabled = (isDefaultGroup && !isAccountDefault) || isFollowingDefault;
   els.resetGroupBtn.textContent = isAccountDefault
     ? "恢复为全局默认"
     : isDefaultGroup
-      ? "默认群不支持重置"
+      ? "全局默认配置不支持重置"
       : isFollowingDefault
         ? "当前正在跟随默认配置"
         : "恢复当前项默认值";
   els.saveGroupBtn.textContent = isAccountDefault
-    ? "保存本账号默认模板"
+    ? "保存本账号默认配置"
     : isDefaultGroup
-      ? "保存全局默认模板"
+      ? "保存全局默认配置"
       : "保存当前项配置";
 }
 
@@ -222,8 +222,14 @@ async function switchAccount(botId) {
     if (requestToken !== accountSwitchToken) {
       return;
     }
-    if (currentView === "global" && currentGlobalType === "pending") {
-      await loadPendingApprovals(requestToken);
+    if (currentView === "global") {
+      if (currentGlobalType === "pending") {
+        await loadPendingApprovals(requestToken);
+      } else if (currentGlobalType === "ban-words") {
+        await loadGlobalBanWords(requestToken);
+      } else {
+        await loadGlobalLists(requestToken);
+      }
     }
   } catch (error) {
     if (requestToken !== accountSwitchToken) {
@@ -260,7 +266,10 @@ function filterAndRenderGroups() {
       })
     : allGroups;
 
-  els.groupListCount.textContent = `${groups.length} 个群`;
+  const chatCount = groups.filter((group) => !group.is_default_group).length;
+  els.groupListCount.textContent = keyword
+    ? `筛选出 ${chatCount} 个群聊`
+    : `${chatCount} 个群聊`;
   renderGroupCards({
     root: els.groupList,
     groups,
@@ -308,7 +317,7 @@ function renderGroupForm(groupPayload) {
 
   renderGroupDetailHeader(els, groupPayload);
   const rawSchema = bootstrapData.schema.group || {};
-  // 默认群模板本身就是被跟随的对象，不需要"跟随默认配置"开关
+  // 默认配置本身就是被跟随的对象，不需要"跟随默认配置"开关
   const schema = groupPayload?.is_default_group
     ? Object.fromEntries(
         Object.entries(rawSchema).filter(([key]) => key !== FOLLOW_DEFAULT_KEY)
@@ -501,9 +510,9 @@ async function switchGroup(groupId) {
 async function saveGroupConfig() {
   const target = String(currentGroup?.group_id || "").trim();
   const successMessage = currentGroup?.is_account_default_group
-    ? "本账号默认群模板已保存"
+    ? "本账号默认配置已保存"
     : currentGroup?.is_default_group
-      ? "全局默认群模板已保存"
+      ? "全局默认配置已保存"
       : `群 ${target} 配置已保存`;
   const data = await persistGroupConfig(target, { successMessage });
   return data;
@@ -521,8 +530,8 @@ async function resetGroupConfig() {
   await refreshGroupsListOnly();
   showToast(
     currentGroup?.is_account_default_group
-      ? "本账号默认模板已恢复为全局默认"
-      : `群 ${target} 已恢复默认群配置`
+      ? "本账号默认配置已恢复为全局默认"
+      : `群 ${target} 已恢复默认配置`
   );
 }
 
@@ -758,9 +767,13 @@ async function clearStalePending() {
   }
 }
 
-async function loadGlobalBanWords() {
+async function loadGlobalBanWords(requestToken = null) {
   try {
-    globalBanWordsData = await api.safeGet("settings/global-ban-words");
+    const data = await api.safeGet("settings/global-ban-words");
+    if (requestToken !== null && requestToken !== accountSwitchToken) {
+      return;
+    }
+    globalBanWordsData = data;
     renderGlobalBanWords();
   } catch (error) {
     showToast(error.message, "error");
@@ -968,9 +981,12 @@ async function restoreBuiltinBanWords() {
   }
 }
 
-async function loadGlobalLists() {
+async function loadGlobalLists(requestToken = null) {
   try {
     const data = await api.safeGet("settings/global-list");
+    if (requestToken !== null && requestToken !== accountSwitchToken) {
+      return;
+    }
     globalListData = data;
     renderGlobalList();
   } catch (error) {
@@ -1172,7 +1188,7 @@ function bindEvents() {
     try {
       const isAccountDefault = Boolean(currentGroup?.is_account_default_group);
       if (currentGroup?.is_default_group && !isAccountDefault) {
-        showToast("全局默认群模板不支持重置", "error");
+        showToast("全局默认配置不支持重置", "error");
         return;
       }
       if (!isAccountDefault && currentGroup?.config?.[FOLLOW_DEFAULT_KEY]) {

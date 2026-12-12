@@ -167,7 +167,7 @@ class NormalHandle:
                 gid = event.get_group_id()
                 account = event.get_self_id()
                 if await self.db.get(gid, "use_global_block", False, account=account):
-                    await self.global_list.add("block", tid)
+                    await self.global_list.add("block", tid, account)
                 else:
                     await self.db.add(gid, "block_ids", str(tid), account=account)
                 results.append(f"已将【{tid}-{target_name}】踢出本群并拉黑!")
