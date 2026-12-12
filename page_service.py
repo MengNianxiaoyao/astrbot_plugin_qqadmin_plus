@@ -262,9 +262,7 @@ class QQAdminPageService:
         if str(group_id).strip() == DEFAULT_GROUP_ID:
             return await self.update_default_group_config(payload)
         if str(group_id).strip() == ACCOUNT_DEFAULT_GROUP_ID:
-            return await self.update_account_default_group_config(
-                self._require_account(account), payload
-            )
+            return await self.update_account_default_group_config(self._require_account(account), payload)
 
         account = self._require_account(account)
         group_id = self._normalize_group_id(group_id)
@@ -388,9 +386,7 @@ class QQAdminPageService:
 
     async def _pending_ttl(self, gid: str, account: str) -> float:
         """某群待审核新鲜期（秒），与审核判定共用同一换算。"""
-        return pending_ttl_secs(
-            await self.db.get(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS, account=account)
-        )
+        return pending_ttl_secs(await self.db.get(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS, account=account))
 
     async def _scan_pending(self) -> list[tuple[str, dict[str, Any], float, bool]]:
         """全量待审核登记 [(通知ID, 登记, 该群新鲜期, 是否新鲜)]，同群同账号 ttl 只查一次库。"""

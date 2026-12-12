@@ -113,9 +113,7 @@ class QQAdminDB:
                 if isinstance(record, dict) and self.FOLLOW_DEFAULT_MARKER not in record:
                     if self._legacy_values_match_defaults(record):
                         self._cache.pop(key, None)
-                        await self._conn.execute(
-                            "DELETE FROM groups WHERE account = ? AND group_id = ?", key
-                        )
+                        await self._conn.execute("DELETE FROM groups WHERE account = ? AND group_id = ?", key)
                     else:
                         record[self.FOLLOW_DEFAULT_MARKER] = False
                         await self._save_to_db(key[0], key[1], record)
@@ -124,9 +122,7 @@ class QQAdminDB:
             # 按当前有效默认结构对齐历史行：补新增字段、删已废弃字段
             # （含 perms 中被移除的旧权限键），一次性落库，之后读取时保持幂等。
             for key, record in list(self._cache.items()):
-                if isinstance(record, dict) and self._reconcile_group_data(
-                    record, self.effective_default(key[0])
-                ):
+                if isinstance(record, dict) and self._reconcile_group_data(record, self.effective_default(key[0])):
                     await self._save_to_db(key[0], key[1], record)
 
             self._initialized = True
@@ -403,9 +399,7 @@ class QQAdminDB:
         async with self._write_lock:
             key = (account, gid)
             if self._conn:
-                await self._conn.execute(
-                    "DELETE FROM groups WHERE account = ? AND group_id = ?", key
-                )
+                await self._conn.execute("DELETE FROM groups WHERE account = ? AND group_id = ?", key)
                 await self._conn.commit()
             self._cache.pop(key, None)
             self._snapshot_cache.pop(key, None)

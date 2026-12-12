@@ -220,9 +220,7 @@ class QQAdminWebController:
     async def page_refresh_groups(self):
         payload = await self._json_body()
         with_details = self._parse_flag(payload, "details", True)
-        data = await self.service.list_groups_with_status(
-            self._account(payload), force=True, with_details=with_details
-        )
+        data = await self.service.list_groups_with_status(self._account(payload), force=True, with_details=with_details)
         return self._jsonify({"ok": True, "data": data})
 
     async def page_calibrate_groups(self):

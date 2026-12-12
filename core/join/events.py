@@ -111,9 +111,7 @@ class JoinEvents:
         level = None if info.get("isHideQQLevel") else safe_int(info.get("qqLevel") or info.get("level"), None)
 
         # 判断是否通过（满群时直接拒绝，白名单也不放行）
-        approve, reason, code = await self.reviewer.should_approve(
-            gid, uid, account, comment, level, client=client
-        )
+        approve, reason, code = await self.reviewer.should_approve(gid, uid, account, comment, level, client=client)
         logger.debug(f"进群判定: gid={gid} uid={uid} approve={approve} code={code} reason={reason}")
         # 清理缓存
         if approve is True:

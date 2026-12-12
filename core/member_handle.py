@@ -118,9 +118,7 @@ class MemberHandle:
         """去掉白名单成员，返回剩余候选与跳过数量"""
         if not await self.db.get(group_id, "clear_skip_allow", True, account=account):
             return candidates, 0
-        allow_ids = {
-            str(uid) for uid in await resolve_allow_ids(self.db, self.global_list, group_id, account)
-        }
+        allow_ids = {str(uid) for uid in await resolve_allow_ids(self.db, self.global_list, group_id, account)}
         kept = [c for c in candidates if c.user_id not in allow_ids]
         return kept, len(candidates) - len(kept)
 
@@ -207,13 +205,9 @@ class MemberHandle:
             inactive_days = safe_int(inactive_days, None) if inactive_days is not None else None
             under_level = safe_int(under_level, None) if under_level is not None else None
             if inactive_days is None:
-                inactive_days = await self.db.get(
-                    group_id, "clear_inactive_days", 30, account=event.get_self_id()
-                )
+                inactive_days = await self.db.get(group_id, "clear_inactive_days", 30, account=event.get_self_id())
             if under_level is None:
-                under_level = await self.db.get(
-                    group_id, "clear_under_level", 10, account=event.get_self_id()
-                )
+                under_level = await self.db.get(group_id, "clear_under_level", 10, account=event.get_self_id())
 
             await event.send(event.plain_result("正在获取群友信息，请稍候……"))
             members, error = await self._fetch_members(event, group_id)
@@ -228,9 +222,7 @@ class MemberHandle:
                 int(datetime.now().timestamp()),
                 self_id=str(event.get_self_id()),
             )
-            candidates, skipped = await self._filter_allowlist(
-                group_id, candidates, str(event.get_self_id())
-            )
+            candidates, skipped = await self._filter_allowlist(group_id, candidates, str(event.get_self_id()))
             if not candidates:
                 await event.send(
                     event.plain_result(

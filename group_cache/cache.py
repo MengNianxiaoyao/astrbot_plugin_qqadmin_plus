@@ -249,11 +249,7 @@ class QQGroupInfoCache:
 
         now = time.time()
         cached_detail = state.details.get(normalized_group_id)
-        if (
-            cached_detail
-            and not force
-            and (now - state.detail_ts.get(normalized_group_id, 0)) < self.ttl_seconds
-        ):
+        if cached_detail and not force and (now - state.detail_ts.get(normalized_group_id, 0)) < self.ttl_seconds:
             return copy.deepcopy(cached_detail)
 
         detail = await self._load_group_detail(account, state, normalized_group_id)
@@ -365,12 +361,7 @@ class QQGroupInfoCache:
         with_details: bool = False,
     ) -> None:
         async with state.lock:
-            if (
-                not force
-                and not with_details
-                and self._is_fresh(state)
-                and state.groups
-            ):
+            if not force and not with_details and self._is_fresh(state) and state.groups:
                 return
 
             client = await self.client_for(account)
@@ -401,9 +392,7 @@ class QQGroupInfoCache:
                 )
 
             if missing_detail_group_ids:
-                await self._hydrate_missing_groups(
-                    account, client, merged_groups, missing_detail_group_ids
-                )
+                await self._hydrate_missing_groups(account, client, merged_groups, missing_detail_group_ids)
 
             live_count = sum(1 for group in merged_groups.values() if group.get("source") == "live")
             state.last_error = self._refresh_error(client is not None, live_count, refresh_errors)
