@@ -171,9 +171,7 @@ class QQAdminDB:
         try:
             columns = self._table_columns(conn, "groups")
             if "account" in columns:
-                rows = conn.execute(
-                    "SELECT group_id, data FROM groups WHERE account = ?", (store.account,)
-                ).fetchall()
+                rows = conn.execute("SELECT group_id, data FROM groups WHERE account = ?", (store.account,)).fetchall()
                 for row in rows:
                     gid = str(row["group_id"] or "")
                     if not gid or gid in store.cache:
@@ -188,9 +186,7 @@ class QQAdminDB:
                         self._save_to_db(store, gid, data)
 
             if self._table_columns(conn, "account_defaults"):
-                row = conn.execute(
-                    "SELECT data FROM account_defaults WHERE account = ?", (store.account,)
-                ).fetchone()
+                row = conn.execute("SELECT data FROM account_defaults WHERE account = ?", (store.account,)).fetchone()
                 if row is not None and store.account_default is None:
                     try:
                         data = json.loads(row["data"])
