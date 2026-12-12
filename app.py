@@ -75,9 +75,19 @@ class QQAdminApp:
         """初始化存储，发现插件账号，并恢复依赖平台连接的定时任务。"""
         await self.db.init()
         # 账号可用后把旧库的共享配置迁移到各账号（幂等；未连上时下次平台加载再试）
-        await self.group_cache.list_accounts()
+        await self._sync_accounts()
         self.spawn(self.curfew.initialize())
         self.spawn(self.lottery.initialize())
+
+    async def _sync_accounts(self) -> None:
+        """发现账号并迁移旧数据；全部适配器都解析后才清理旧版共享文件。"""
+        accounts = await self.group_cache.list_accounts()
+        self.db.cleanup_root_store()
+        if not self.group_cache.legacy_complete:
+            return
+        account_ids = [str(item.get("bot_id") or "") for item in accounts if item.get("bot_id")]
+        self.global_list.cleanup_legacy(account_ids)
+        self.banpro.cleanup_legacy(account_ids)
 
     async def stop(self) -> None:
         self.banpro.stop()
@@ -88,7 +98,7 @@ class QQAdminApp:
 
     def on_platform_loaded(self) -> None:
         """平台（重）加载后重新发现账号并补齐宵禁与抽奖任务，initialize 内部幂等。"""
-        self.spawn(self.group_cache.list_accounts())
+        self.spawn(self._sync_accounts())
         self.spawn(self.curfew.initialize())
         self.spawn(self.lottery.initialize())
 

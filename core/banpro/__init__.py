@@ -49,6 +49,9 @@ class BanproHandle:
     def restore_builtin_ban_words(self, account: str = "") -> list[str]:
         return self.lexicon.restore_builtin_ban_words(account)
 
+    def cleanup_legacy(self, accounts: list[str]) -> None:
+        self.lexicon.cleanup_legacy(accounts)
+
     async def on_ban_words(self, event: AiocqhttpMessageEvent):
         await self.lexicon.on_ban_words(event)
 

@@ -75,6 +75,30 @@ class LexiconStore:
         save_json_atomic(path, {"words": words})
         return words
 
+    def cleanup_legacy(self, accounts: list[str]) -> None:
+        """账号文件都生成后删除旧版全局禁词文件，避免与账号文件重复。"""
+        account_ids = sorted({str(a).strip() for a in accounts if str(a).strip()})
+        legacy = self.cfg.global_ban_lexicon_path
+        if not account_ids or not legacy.exists():
+            return
+        try:
+            raw = load_json(legacy, None)
+            keep_legacy = False
+            if isinstance(raw, dict):
+                source = raw.get("accounts") if isinstance(raw.get("accounts"), dict) else raw
+                if isinstance(raw.get("accounts"), dict) or not isinstance(raw.get("words"), list):
+                    # 旧版按账号键存放时，等所有键对应的账号都出现再删
+                    extra = {str(key) for key in source if str(key).strip() and str(key) not in account_ids}
+                    keep_legacy = bool(extra)
+            for account in account_ids:
+                if not self._global_path(account).exists():
+                    self._read_global(account)
+            if not keep_legacy and all(self._global_path(account).exists() for account in account_ids):
+                legacy.unlink(missing_ok=True)
+                logger.info("已删除迁移完成的旧版全局禁词: %s", legacy.name)
+        except Exception as exc:
+            logger.warning("清理旧版全局禁词失败 %s: %s", legacy.name, exc)
+
     def _effective(self, account: str = "") -> list[str]:
         account = str(account or "")
         if account not in self._global_cache:

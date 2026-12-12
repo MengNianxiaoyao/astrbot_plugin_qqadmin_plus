@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 
+from astrbot.api import logger
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 
 from ..utils import account_storage_dir, load_json, save_json_atomic
@@ -64,6 +65,30 @@ class QQAdminGlobalList:
             if uid and uid not in values:
                 values.append(uid)
             return self._set_locked(list_type, values, account)
+
+    def cleanup_legacy(self, accounts: list[str]) -> None:
+        """账号文件都生成后删除旧版共享文件，避免与账号文件重复。"""
+        account_ids = sorted({str(a).strip() for a in accounts if str(a).strip()})
+        if not account_ids:
+            return
+        for list_type, legacy in self._legacy_paths.items():
+            if not legacy.exists():
+                continue
+            try:
+                data = load_json(legacy, None)
+                keep_legacy = False
+                if isinstance(data, dict):
+                    # 旧版按账号键存放时，等所有键对应的账号都出现再删，避免丢离线账号的数据
+                    extra = {str(key) for key in data if str(key).strip() and str(key) not in account_ids}
+                    keep_legacy = bool(extra)
+                for account in account_ids:
+                    if not self._path(list_type, account).exists():
+                        self._cache[(list_type, account)] = self._read(list_type, account)
+                if not keep_legacy and all(self._path(list_type, account).exists() for account in account_ids):
+                    legacy.unlink(missing_ok=True)
+                    logger.info("已删除迁移完成的旧版全局名单: %s", legacy.name)
+            except Exception as exc:
+                logger.warning("清理旧版全局名单失败 %s: %s", legacy.name, exc)
 
     def _read(self, list_type: str, account: str) -> list[str]:
         path = self._path(list_type, account)

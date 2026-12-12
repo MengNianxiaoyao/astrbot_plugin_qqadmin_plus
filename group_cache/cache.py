@@ -114,6 +114,8 @@ class QQGroupInfoCache:
         self._bot_ids: dict[int, str] = {}
         self._probe_at: dict[int, float] = {}
         self._probe_ok: dict[int, bool] = {}
+        # 本次账号发现是否已解析全部适配器；用于决定能否清理旧版共享文件
+        self.legacy_complete = False
 
     # ---------- 账号发现 ----------
 
@@ -122,6 +124,7 @@ class QQGroupInfoCache:
 
         顺带把共享账号（旧库）的配置迁移到已发现的账号上。
         """
+        self.legacy_complete = False
         adapters = iter_aiocqhttp_adapters(self.context)
         probed = await asyncio.gather(*(self._probe_adapter(inst) for inst in adapters))
         entries: list[dict[str, Any]] = []
@@ -145,6 +148,7 @@ class QQGroupInfoCache:
         # 等它上线后再迁移，避免暂时离线的账号拿不到旧配置。
         unresolved = any(not bot_id and platform_id not in self._known for platform_id, bot_id, _ in probed)
         await self.db.adopt_legacy([entry["bot_id"] for entry in entries], complete=not unresolved)
+        self.legacy_complete = not unresolved
         return entries
 
     async def _probe_adapter(self, inst: AiocqhttpAdapter) -> tuple[str, str, bool]:

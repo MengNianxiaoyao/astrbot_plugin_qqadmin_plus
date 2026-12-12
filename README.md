@@ -23,7 +23,7 @@ _✨ QQ群管插件 ✨_
 
 - 要求：`AstrBot >= 4.30.4`，`Python 3.12+`，已接入 `aiocqhttp` 平台的 QQ 机器人。
 - 安装：在 AstrBot 插件市场搜索 `astrbot_plugin_qqadmin_plus`，点击安装即可。
-- 数据目录：插件数据位于 AstrBot 的 `data/plugin_data/astrbot_plugin_qqadmin_plus/`；每个 bot QQ 的群配置、白/黑名单与全局禁词在对应的 `<bot QQ>/` 子目录；全局默认模板由 AstrBot 原生插件配置提供，账号映射、宵禁/抽奖/群文件等公共数据在插件数据根目录。
+- 数据目录：插件数据位于 AstrBot 的 `data/plugin_data/astrbot_plugin_qqadmin_plus/`；每个 bot QQ 的群配置、白/黑名单与全局禁词在对应的 `<bot QQ>/` 子目录；全局默认模板由 AstrBot 原生插件配置提供，账号映射、宵禁/抽奖/群文件等公共数据在插件数据根目录。旧版单库、根目录全局文件以及旧版误建的空 `groups.db` 在迁移完成后会自动清理。
 
 ## 🧱 项目结构
 
