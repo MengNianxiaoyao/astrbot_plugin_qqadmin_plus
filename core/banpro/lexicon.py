@@ -91,7 +91,8 @@ class LexiconStore:
             return
 
         gid = event.get_group_id()
-        snapshot = self.db.get_group_snapshot(gid)
+        account = event.get_self_id()
+        snapshot = self.db.get_group_snapshot(gid, account=account)
 
         # 检测自定义的违禁词
         if ban_words := snapshot.get("custom_ban_words", []):
@@ -117,7 +118,7 @@ class LexiconStore:
         except Exception:
             pass
         # 禁言发送者
-        ban_time = await self.db.get(gid, "word_ban_time", 0)
+        ban_time = await self.db.get(gid, "word_ban_time", 0, account=event.get_self_id())
         if ban_time > 0:
             try:
                 await event.bot.set_group_ban(

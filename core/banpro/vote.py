@@ -112,7 +112,7 @@ class VoteSession:
             return "未指定要投票的用户（请使用真正的 @ 或引用其消息）"
         target_id = target_ids[0]
         group_id = event.get_group_id()
-        group_config = self.db.get_group_snapshot(group_id)
+        group_config = self.db.get_group_snapshot(group_id, account=event.get_self_id())
         if kind == "mute":
             # 命令参数可能以字符串传入，先归一化再交给范围解析
             ban_time = safe_int(ban_time, None)

@@ -1,5 +1,6 @@
 import asyncio
 import time
+from functools import partial
 
 from astrbot.api import logger
 
@@ -98,16 +99,16 @@ class JoinReviewer:
                 cleared += self.state.drop_pending(lambda k, r, uid=uid: r.get("gid") == gid and r.get("uid") == uid)
         return cleared
 
-    async def _find_other_group(self, gid: str, uid: str, client=None) -> str | None:
+    async def _find_other_group(self, gid: str, uid: str, account: str, client=None) -> str | None:
         """检查用户是否已在同账号管理的其他群中，返回群名，否返回 None。"""
         if client is None or not self._group_cache:
             return None
-        cache_key = (gid, uid)
+        cache_key = (account, gid, uid)
         cached = self._other_group_cache.get(cache_key, _MISSING)
         if cached is not _MISSING:
             return cached
         try:
-            groups = await self._group_cache.list_groups()
+            groups = await self._group_cache.list_groups(account)
         except Exception as e:
             logger.debug(f"获取群列表失败，跳过多群检查: {e}")
             return None
@@ -148,23 +149,24 @@ class JoinReviewer:
         self._other_group_cache.set(cache_key, result)
         return result
 
-    async def add_to_block(self, gid: str, uid: str):
+    async def add_to_block(self, gid: str, uid: str, account: str):
         """向群黑名单或全局黑名单添加用户（根据 use_global_block 判断）"""
-        if await self.db.get(gid, "use_global_block", False):
+        if await self.db.get(gid, "use_global_block", False, account=account):
             await self.global_list.add("block", uid)
         else:
-            await self.db.add(gid, "block_ids", uid)
+            await self.db.add(gid, "block_ids", uid, account=account)
 
-    async def _load_snapshot(self, gid: str, uid: str, client=None) -> GroupJoinSnapshot:
+    async def _load_snapshot(self, gid: str, uid: str, account: str, client=None) -> GroupJoinSnapshot:
         """一次加载判定所需的全部输入（含条件 IO：开关关闭时不触发网络探测）。"""
-        full_reject = await self.db.get(gid, "join_full_reject", True)
-        single_group = await self.db.get(gid, "join_single_group", False)
-        other = await self._find_other_group(gid, uid, client) if single_group else None
+        get_config = partial(self.db.get, account=account)
+        full_reject = await get_config(gid, "join_full_reject", True)
+        single_group = await get_config(gid, "join_single_group", False)
+        other = await self._find_other_group(gid, uid, account, client) if single_group else None
         earlier = self.state.find_earlier_application(uid, gid) if single_group and not other else None
-        max_fail = await self.db.get(gid, "join_max_time", 3)
+        max_fail = await get_config(gid, "join_max_time", 3)
         counts = await self._group_counts(gid, client) if full_reject else None
         slots_left = counts[1] - counts[0] if counts else None
-        pending_ttl = pending_ttl_secs(await self.db.get(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS))
+        pending_ttl = pending_ttl_secs(await get_config(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS))
         pending_count = len(self.state.fresh_entries(gid, ttl=pending_ttl))
         if full_reject and slots_left is not None and pending_count + 1 > slots_left and client is not None:
             # 真要超限驳回前先对账：把已在群里的待定者清掉重算，避免站外批准漏事件导致误拦。
@@ -173,30 +175,31 @@ class JoinReviewer:
             pending_count = len(self.state.fresh_entries(gid, ttl=pending_ttl))
         return GroupJoinSnapshot(
             join_full_reject=full_reject,
-            join_full_msg=await self.db.get(gid, "join_full_msg", "群人数已满"),
+            join_full_msg=await get_config(gid, "join_full_msg", "群人数已满"),
             is_full=counts is not None and counts[0] >= counts[1],
-            join_pending_msg=await self.db.get(gid, "join_pending_msg", "待审核人数已超过剩余名额"),
+            join_pending_msg=await get_config(gid, "join_pending_msg", "待审核人数已超过剩余名额"),
             slots_left=counts[1] - counts[0] if counts else None,
             pending_count=pending_count,
             join_single_group=single_group,
             other_group=other,
             earlier_group=earlier,
-            allow_ids=await resolve_allow_ids(self.db, self.global_list, gid),
-            block_ids=await resolve_block_ids(self.db, self.global_list, gid),
-            join_min_level=await self.db.get(gid, "join_min_level", 8),
-            join_no_match_msg=await self.db.get(gid, "join_no_match_msg", False),
-            join_reject_words=await self.db.get(gid, "join_reject_words", []),
-            reject_word_block=await self.db.get(gid, "reject_word_block", False),
-            join_accept_words=await self.db.get(gid, "join_accept_words", []),
+            allow_ids=await resolve_allow_ids(self.db, self.global_list, gid, account),
+            block_ids=await resolve_block_ids(self.db, self.global_list, gid, account),
+            join_min_level=await get_config(gid, "join_min_level", 8),
+            join_no_match_msg=await get_config(gid, "join_no_match_msg", False),
+            join_reject_words=await get_config(gid, "join_reject_words", []),
+            reject_word_block=await get_config(gid, "reject_word_block", False),
+            join_accept_words=await get_config(gid, "join_accept_words", []),
             join_max_time=max_fail,
             fail_count=self.state.fail_count(f"{gid}_{uid}") if max_fail > 0 else 0,
-            join_no_match_reject=await self.db.get(gid, "join_no_match_reject"),
+            join_no_match_reject=await get_config(gid, "join_no_match_reject"),
         )
 
     async def should_approve(
         self,
         gid: str,
         uid: str,
+        account: str,
         comment: str | None = None,
         user_level: int | None = None,
         client=None,
@@ -210,7 +213,7 @@ class JoinReviewer:
         / black_word_block命中黑词已拉黑 / white_word命中白词
         / max_fail超次已拉黑 / no_match未命中驳回 / pending_full待审核超限 / manual人工审核
         """
-        snapshot = await self._load_snapshot(gid, uid, client)
+        snapshot = await self._load_snapshot(gid, uid, account, client)
         decision = decide(snapshot, Applicant(uid, comment, user_level), time.time())
         key = f"{gid}_{uid}"
         if EFFECT_COUNT_FAIL in decision.effects:
@@ -218,5 +221,5 @@ class JoinReviewer:
         if EFFECT_CLEAR_FAIL in decision.effects:
             self.state.clear_fail(key)
         if EFFECT_BLOCK in decision.effects:
-            await self.add_to_block(gid, uid)
+            await self.add_to_block(gid, uid, account)
         return decision.approve, decision.reason, decision.code

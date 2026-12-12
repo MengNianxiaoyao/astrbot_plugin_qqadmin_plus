@@ -36,7 +36,7 @@ class NormalHandle:
         ban_time: int | str | None = None,
         target_id: str | int = "",
     ):
-        group_config = self.db.get_group_snapshot(event.get_group_id())
+        group_config = self.db.get_group_snapshot(event.get_group_id(), account=event.get_self_id())
         # 规范化禁言时长：None/非法值走随机时长
         if ban_time is not None:
             try:
@@ -165,10 +165,11 @@ class NormalHandle:
                     reject_add_request=True,
                 )
                 gid = event.get_group_id()
-                if await self.db.get(gid, "use_global_block", False):
+                account = event.get_self_id()
+                if await self.db.get(gid, "use_global_block", False, account=account):
                     await self.global_list.add("block", tid)
                 else:
-                    await self.db.add(gid, "block_ids", str(tid))
+                    await self.db.add(gid, "block_ids", str(tid), account=account)
                 results.append(f"已将【{tid}-{target_name}】踢出本群并拉黑!")
             except Exception as e:
                 logger.warning(f"拉黑用户{tid}失败: {e}")

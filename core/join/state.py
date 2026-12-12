@@ -106,6 +106,7 @@ class JoinState:
             and isinstance(v.get("uid"), str)
             and isinstance(v.get("flag"), str)
             and (v.get("platform_id") is None or isinstance(v.get("platform_id"), str))
+            and (v.get("account") is None or isinstance(v.get("account"), str))
             and (v.get("comment") is None or isinstance(v.get("comment"), str))
             and isinstance(v.get("ts"), (int, float))
             and now - v["ts"] < PENDING_MAX_TTL
@@ -129,6 +130,7 @@ class JoinState:
         flag: str,
         platform_id: str | None = None,
         comment: str | None = None,
+        account: str | None = None,
     ):
         """登记一条待人工审批的进群申请，供管理员回复审批时精确匹配；platform_id 用于面板直接批驳时定位 bot。"""
         self.pending[key] = {
@@ -138,6 +140,7 @@ class JoinState:
             "flag": flag,
             "platform_id": platform_id,
             "comment": (str(comment).strip()[:500] if comment else ""),
+            "account": str(account or ""),
             "ts": time.time(),
         }
         # 先清过期，再按最旧优先淘汰，保证登记总数受控

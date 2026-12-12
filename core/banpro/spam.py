@@ -35,7 +35,7 @@ class SpamDetector:
         """刷屏禁言"""
         group_id = event.get_group_id()
         sender_id = str(event.get_sender_id())
-        snapshot = self.db.get_group_snapshot(group_id)
+        snapshot = self.db.get_group_snapshot(group_id, account=event.get_self_id())
         ban_time = snapshot.get("spamming_ban_time", 0)
         if sender_id == str(event.get_self_id()) or ban_time <= 0 or len(event.get_messages()) == 0:
             return

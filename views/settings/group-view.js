@@ -110,9 +110,12 @@ export function renderGroupCards({
     const idSpan = document.createElement("span");
     idSpan.className = "group-card-id";
     const infoSpan = document.createElement("span");
-    if (group.is_default_group) {
-      idSpan.textContent = "默认模板";
-      infoSpan.textContent = "新群继承这里的配置";
+    if (group.is_account_default_group) {
+      idSpan.textContent = "本账号默认";
+      infoSpan.textContent = "本账号新群继承这里的配置";
+    } else if (group.is_default_group) {
+      idSpan.textContent = "全局默认";
+      infoSpan.textContent = "所有账号新群继承这里的配置";
     } else {
       idSpan.textContent = String(group.group_id);
       infoSpan.textContent = formatMemberText(group);

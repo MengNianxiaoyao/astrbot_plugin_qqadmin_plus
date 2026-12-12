@@ -121,6 +121,41 @@ textarea {
     font-size: 16px;
 }
 
+.account-bar {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius);
+}
+
+.account-label {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.account-select {
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+}
+
+.account-status {
+    grid-column: 1 / -1;
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 1em;
+}
+
 .view-tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;

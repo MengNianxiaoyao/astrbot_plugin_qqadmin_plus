@@ -1,9 +1,14 @@
-export function createApi(bridge) {
+export function createApi(bridge, getAccount) {
   const apiGet = bridge?.apiGet?.bind(bridge);
   const apiPost = bridge?.apiPost?.bind(bridge);
 
   if (!apiGet || !apiPost) {
     throw new Error("Bridge API is unavailable");
+  }
+
+  function withAccount(payload) {
+    const account = getAccount?.();
+    return account ? { account, ...(payload || {}) } : { ...(payload || {}) };
   }
 
   function unwrapBridgeResponse(response) {
@@ -17,12 +22,12 @@ export function createApi(bridge) {
   }
 
   async function safeGet(endpoint, params) {
-    const response = await apiGet(endpoint, params);
+    const response = await apiGet(endpoint, withAccount(params));
     return unwrapBridgeResponse(response);
   }
 
   async function safePost(endpoint, body) {
-    const response = await apiPost(endpoint, body);
+    const response = await apiPost(endpoint, withAccount(body));
     return unwrapBridgeResponse(response);
   }
 

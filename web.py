@@ -2,6 +2,7 @@
 
 - register_routes 注册 /api/v1/plugins/extensions/astrbot_plugin_qqadmin_plus/*；
   前端经 window.AstrBotPluginView bridge 用相对路径（如 settings/bootstrap）调用。
+- 群相关接口都带 account（插件账号）参数，前端把当前选择的账号透传进来。
 - 请求/响应使用 astrbot.api.web（要求 AstrBot >= 4.29.0，见 metadata.yaml）；
   _wrap_handler 统一把 ValueError 转 400、未知异常转 500。
 - 具体逻辑委托 QQAdminPageService，本文件只做参数解析。
@@ -191,6 +192,10 @@ class QQAdminWebController:
         value = parse_bool(payload.get(key))
         return default if value is None else value
 
+    @staticmethod
+    def _account(source: Mapping[str, Any]) -> str:
+        return str(source.get("account") or "").strip()
+
     def _wrap_handler(self, handler: Callable[[], Awaitable]) -> Callable[[], Awaitable]:
         async def wrapped():
             try:
@@ -208,22 +213,29 @@ class QQAdminWebController:
         return self._jsonify({"ok": True, "message": "pong"})
 
     async def page_bootstrap(self):
-        return self._jsonify({"ok": True, "data": await self.service.get_bootstrap_payload()})
+        account = self._account(self._query())
+        data = await self.service.get_bootstrap_payload(account)
+        return self._jsonify({"ok": True, "data": data})
 
     async def page_refresh_groups(self):
         payload = await self._json_body()
         with_details = self._parse_flag(payload, "details", True)
-        data = await self.service.list_groups_with_status(force=True, with_details=with_details)
+        data = await self.service.list_groups_with_status(
+            self._account(payload), force=True, with_details=with_details
+        )
         return self._jsonify({"ok": True, "data": data})
 
     async def page_calibrate_groups(self):
-        return self._jsonify({"ok": True, "data": await self.service.calibrate_groups()})
+        payload = await self._json_body()
+        data = await self.service.calibrate_groups(self._account(payload))
+        return self._jsonify({"ok": True, "data": data})
 
     async def page_refresh_group_roles(self):
         payload = await self._json_body()
         force = self._parse_flag(payload, "force", False)
         prune = self._parse_flag(payload, "prune", True)
-        return self._jsonify({"ok": True, "data": await self.service.list_groups_with_bot_roles(force, prune)})
+        data = await self.service.list_groups_with_bot_roles(self._account(payload), force, prune)
+        return self._jsonify({"ok": True, "data": data})
 
     async def page_get_group(self):
         query = self._query()
@@ -232,7 +244,7 @@ class QQAdminWebController:
         return self._jsonify(
             {
                 "ok": True,
-                "data": await self.service.get_group_config(group_id, force=force),
+                "data": await self.service.get_group_config(self._account(query), group_id, force=force),
             }
         )
 
@@ -240,13 +252,13 @@ class QQAdminWebController:
         payload = await self._json_body()
         group_id = payload.get("group_id")
         config = payload.get("config")
-        result = await self.service.update_group_config(group_id, config)
+        result = await self.service.update_group_config(self._account(payload), group_id, config)
         return self._jsonify({"ok": True, "message": "Group config saved", "data": result})
 
     async def page_reset_group(self):
         payload = await self._json_body()
         group_id = payload.get("group_id")
-        result = await self.service.reset_group_config(group_id)
+        result = await self.service.reset_group_config(self._account(payload), group_id)
         return self._jsonify({"ok": True, "message": "Group config reset", "data": result})
 
     async def page_get_global_lists(self):
@@ -282,7 +294,9 @@ class QQAdminWebController:
     async def page_get_pending(self):
         query = self._query()
         gid = str(query.get("group_id", "") or "").strip() or None
-        return self._jsonify({"ok": True, "data": await self.service.list_pending_approvals(gid)})
+        account = self._account(query) or None
+        data = await self.service.list_pending_approvals(gid, account)
+        return self._jsonify({"ok": True, "data": data})
 
     async def page_drop_pending_entry(self):
         payload = await self._json_body()

@@ -95,7 +95,7 @@ class PermissionManager:
         user_level = await self.get_perm_level(event, user_id=event.get_sender_id())
 
         # 未指定权限，则默认至少需要管理员权限
-        group_config = self.db.get_group_snapshot(event.get_group_id())
+        group_config = self.db.get_group_snapshot(event.get_group_id(), account=event.get_self_id())
         perms = group_config.get("perms", {})
         required_level = PermLevel.from_str(str(perms.get(perm_key, "管理员")))
         if required_level is None:

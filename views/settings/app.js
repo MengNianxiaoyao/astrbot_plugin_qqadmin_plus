@@ -15,6 +15,8 @@ const COLLAPSED_GROUP_OBJECT_PATHS = new Set(["perms"]);
 const EXPANDED_GROUP_OBJECT_PATHS = new Set(["vote_ban"]);
 const FOLLOW_DEFAULT_KEY = "follow_default";
 
+let accounts = [];
+let currentAccount = "";
 let api = null;
 let bootstrapData = null;
 let currentGroup = null;
@@ -23,10 +25,13 @@ let groupListError = null;
 let detachContextHandler = null;
 let themeController = null;
 let groupRoleSyncToken = 0;
+let accountSwitchToken = 0;
 let formDirty = false;
 
 const els = {
   groupForm: document.getElementById("groupForm"),
+  accountSelect: document.getElementById("accountSelect"),
+  accountStatus: document.getElementById("accountStatus"),
   groupList: document.getElementById("groupList"),
   groupSearchInput: document.getElementById("groupSearchInput"),
   currentGroupName: document.getElementById("currentGroupName"),
@@ -102,18 +107,8 @@ function showToast(message, type = "success") {
 }
 
 function buildGroupFormValues(groupPayload) {
-  const currentValues = groupPayload?.config || {};
-  const followDefault = Boolean(currentValues[FOLLOW_DEFAULT_KEY]);
-  if (!followDefault || groupPayload?.is_default_group) {
-    return currentValues;
-  }
-  const defaultGroup = bootstrapData?.groups?.find(
-    (g) => g.group_id === DEFAULT_GROUP_ID
-  );
-  return {
-    ...(defaultGroup?.config || {}),
-    [FOLLOW_DEFAULT_KEY]: true,
-  };
+  // 跟随默认时后端返回的已是该账号的有效默认模板；默认群模板本身就是当前值
+  return groupPayload?.config || {};
 }
 
 function isGroupFieldDisabled(path) {
@@ -128,17 +123,23 @@ function isGroupFieldDisabled(path) {
 
 function updateGroupActionState() {
   const isDefaultGroup = Boolean(currentGroup?.is_default_group);
+  const isAccountDefault = Boolean(currentGroup?.is_account_default_group);
   const isFollowingDefault = Boolean(currentGroup?.config?.[FOLLOW_DEFAULT_KEY]);
 
-  els.resetGroupBtn.disabled = isDefaultGroup || isFollowingDefault;
-  els.resetGroupBtn.textContent = isDefaultGroup
-    ? "默认群不支持重置"
-    : isFollowingDefault
-      ? "当前正在跟随默认配置"
-      : "恢复当前项默认值";
-  els.saveGroupBtn.textContent = isDefaultGroup
-    ? "保存默认群模板"
-    : "保存当前项配置";
+  // 账号默认模板可以“恢复为全局默认”；全局默认模板不支持重置
+  els.resetGroupBtn.disabled = (isDefaultGroup && !isAccountDefault) || isFollowingDefault;
+  els.resetGroupBtn.textContent = isAccountDefault
+    ? "恢复为全局默认"
+    : isDefaultGroup
+      ? "默认群不支持重置"
+      : isFollowingDefault
+        ? "当前正在跟随默认配置"
+        : "恢复当前项默认值";
+  els.saveGroupBtn.textContent = isAccountDefault
+    ? "保存本账号默认模板"
+    : isDefaultGroup
+      ? "保存全局默认模板"
+      : "保存当前项配置";
 }
 
 function applyGroupList(groups) {
@@ -148,6 +149,98 @@ function applyGroupList(groups) {
   allGroups = Array.isArray(groups) ? groups : [];
   bootstrapData.groups = allGroups;
   filterAndRenderGroups();
+}
+
+function accountLabel(item) {
+  const qq = item.bot_id || "未知账号";
+  const platform = item.platform_id ? ` · ${item.platform_id}` : "";
+  return `QQ ${qq}${platform}${item.online ? "" : "（离线）"}`;
+}
+
+function renderAccountSelect() {
+  if (!els.accountSelect) {
+    return;
+  }
+  els.accountSelect.innerHTML = "";
+  if (!accounts.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "无可用账号";
+    els.accountSelect.appendChild(option);
+    els.accountSelect.disabled = true;
+    if (els.accountStatus) {
+      els.accountStatus.textContent = "请先在 AstrBot 中连接机器人";
+    }
+    return;
+  }
+  els.accountSelect.disabled = false;
+  for (const item of accounts) {
+    const option = document.createElement("option");
+    option.value = item.bot_id;
+    option.textContent = accountLabel(item);
+    option.selected = item.bot_id === currentAccount;
+    els.accountSelect.appendChild(option);
+  }
+  if (els.accountStatus) {
+    const active = accounts.find((item) => item.bot_id === currentAccount);
+    if (!active) {
+      els.accountStatus.textContent = "";
+    } else if (active.online) {
+      els.accountStatus.textContent = "在线，群列表与配置只属于该账号";
+    } else {
+      els.accountStatus.textContent = "离线，显示上次同步的群与配置";
+    }
+  }
+}
+
+async function switchAccount(botId) {
+  const target = String(botId || "").trim();
+  if (!target || target === currentAccount) {
+    return;
+  }
+  if (!(await flushDirtyGroup())) {
+    renderAccountSelect();
+    return;
+  }
+  const previous = {
+    account: currentAccount,
+    group: currentGroup,
+    bootstrap: bootstrapData,
+    groups: allGroups,
+    accounts,
+    groupListError,
+  };
+  const requestToken = ++accountSwitchToken;
+  currentAccount = target;
+  currentGroup = null;
+  try {
+    if (!(await loadBootstrapData(requestToken))) {
+      return;
+    }
+    scheduleGroupRoleSync();
+    await loadGroupConfig(DEFAULT_GROUP_ID, false, requestToken);
+    if (requestToken !== accountSwitchToken) {
+      return;
+    }
+    if (currentView === "global" && currentGlobalType === "pending") {
+      await loadPendingApprovals(requestToken);
+    }
+  } catch (error) {
+    if (requestToken !== accountSwitchToken) {
+      return;
+    }
+    // 作废目标账号已发出的角色刷新，避免它回包后覆盖回退的旧账号列表
+    groupRoleSyncToken += 1;
+    currentAccount = previous.account;
+    currentGroup = previous.group;
+    bootstrapData = previous.bootstrap;
+    allGroups = previous.groups;
+    accounts = previous.accounts;
+    groupListError = previous.groupListError;
+    renderAccountSelect();
+    filterAndRenderGroups();
+    showToast(error.message, "error");
+  }
 }
 
 function scheduleGroupRoleSync(options = {}) {
@@ -241,14 +334,21 @@ function renderGroupForm(groupPayload) {
   updateActiveGroupCard();
 }
 
-async function loadBootstrapData() {
+async function loadBootstrapData(requestToken = null) {
   const data = await api.safeGet("settings/bootstrap");
+  if (requestToken !== null && requestToken !== accountSwitchToken) {
+    return false;
+  }
   bootstrapData = data;
+  accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  currentAccount = data.account || "";
+  renderAccountSelect();
   groupListError = data.refresh_error || null;
   applyGroupList(data.groups || []);
   if (groupListError) {
     showToast(groupListError, "error");
   }
+  return true;
 }
 
 async function syncGroupRoles(requestToken, options = {}) {
@@ -295,7 +395,7 @@ async function calibrateGroups() {
   return failed;
 }
 
-async function loadGroupConfig(groupId, force = false) {
+async function loadGroupConfig(groupId, force = false, requestToken = null) {
   const target = String(groupId || currentGroup?.group_id || DEFAULT_GROUP_ID).trim();
   if (!target) {
     showToast("先从左侧选择一个群", "error");
@@ -306,6 +406,9 @@ async function loadGroupConfig(groupId, force = false) {
     group_id: target,
     force: force ? "1" : "0",
   });
+  if (requestToken !== null && requestToken !== accountSwitchToken) {
+    return;
+  }
   renderGroupForm(data);
   formDirty = false;
 }
@@ -364,23 +467,23 @@ async function persistGroupConfig(groupId, options = {}) {
   return data;
 }
 
-async function saveCurrentGroupBeforeSwitch(nextGroupId) {
-  const currentGroupId = String(currentGroup?.group_id || "").trim();
-  const targetGroupId = String(nextGroupId || "").trim();
-  if (!currentGroupId || !targetGroupId || currentGroupId === targetGroupId) {
-    return;
-  }
-  if (!formDirty) {
-    return;
+async function flushDirtyGroup() {
+  if (!formDirty || !currentGroup) {
+    return true;
   }
   if (!els.groupForm.querySelector("[data-path]")) {
-    return;
+    return true;
   }
-
-  await persistGroupConfig(currentGroupId, {
-    refreshList: false,
-    rerenderCurrent: false,
-  });
+  try {
+    await persistGroupConfig(currentGroup.group_id, {
+      refreshList: false,
+      rerenderCurrent: false,
+    });
+    return true;
+  } catch (error) {
+    showToast(error.message, "error");
+    return false;
+  }
 }
 
 async function switchGroup(groupId) {
@@ -388,16 +491,21 @@ async function switchGroup(groupId) {
   if (!target) {
     return;
   }
-
-  await saveCurrentGroupBeforeSwitch(target);
+  const currentGroupId = String(currentGroup?.group_id || "").trim();
+  if (currentGroupId !== target && !(await flushDirtyGroup())) {
+    return;
+  }
   await loadGroupConfig(target);
 }
 
 async function saveGroupConfig() {
   const target = String(currentGroup?.group_id || "").trim();
-  const data = await persistGroupConfig(target, {
-    successMessage: `群 ${target} 配置已保存`,
-  });
+  const successMessage = currentGroup?.is_account_default_group
+    ? "本账号默认群模板已保存"
+    : currentGroup?.is_default_group
+      ? "全局默认群模板已保存"
+      : `群 ${target} 配置已保存`;
+  const data = await persistGroupConfig(target, { successMessage });
   return data;
 }
 
@@ -411,7 +519,11 @@ async function resetGroupConfig() {
   renderGroupForm(data);
   formDirty = false;
   await refreshGroupsListOnly();
-  showToast(`群 ${target} 已恢复默认群配置`);
+  showToast(
+    currentGroup?.is_account_default_group
+      ? "本账号默认模板已恢复为全局默认"
+      : `群 ${target} 已恢复默认群配置`
+  );
 }
 
 function switchView(view) {
@@ -494,9 +606,13 @@ function formatPendingTime(ts) {
   return new Date(millis).toLocaleString();
 }
 
-async function loadPendingApprovals() {
+async function loadPendingApprovals(requestToken = null) {
   try {
-    pendingData = await api.safeGet("settings/pending");
+    const data = await api.safeGet("settings/pending");
+    if (requestToken !== null && requestToken !== accountSwitchToken) {
+      return null;
+    }
+    pendingData = data;
     renderPendingApprovals();
     return pendingData;
   } catch (error) {
@@ -1007,6 +1123,10 @@ async function appendGlobalList() {
 }
 
 function bindEvents() {
+  els.accountSelect?.addEventListener("change", () => {
+    switchAccount(els.accountSelect.value);
+  });
+
   els.toggleThemeBtn.addEventListener("click", () => {
     themeController?.cyclePreference();
   });
@@ -1050,11 +1170,12 @@ function bindEvents() {
 
   els.resetGroupBtn.addEventListener("click", async () => {
     try {
-      if (currentGroup?.is_default_group) {
-        showToast("默认群模板不支持重置", "error");
+      const isAccountDefault = Boolean(currentGroup?.is_account_default_group);
+      if (currentGroup?.is_default_group && !isAccountDefault) {
+        showToast("全局默认群模板不支持重置", "error");
         return;
       }
-      if (currentGroup?.config?.[FOLLOW_DEFAULT_KEY]) {
+      if (!isAccountDefault && currentGroup?.config?.[FOLLOW_DEFAULT_KEY]) {
         showToast("当前群正在跟随默认配置，无需重置", "error");
         return;
       }
@@ -1162,7 +1283,7 @@ async function init() {
   }
 
   try {
-    api = createApi(bridge);
+    api = createApi(bridge, () => currentAccount);
   } catch (error) {
     return;
   }

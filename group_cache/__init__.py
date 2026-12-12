@@ -1,7 +1,7 @@
-"""QQ 群信息缓存：多 aiocqhttp 连接聚合，带 TTL 与 DB 兜底。
+"""QQ 群信息缓存：按插件账号隔离，带 TTL 与 DB 兜底。
 
 刷新管线（cache.QQGroupInfoCache._refresh_group_list）：
-1) 多 client 并行 get_group_list 合并去重。
+1) 只用该账号自己的连接 get_group_list，不再跨连接竞速/合并。
 2) 实时拿不到的已知群用 DB 兜底（source=cached）。
 3) 缺详情（无名/人数全 0）限流补 get_group_info。
 4) Bot 身份（bot_role）单独懒补，TTL 600s。

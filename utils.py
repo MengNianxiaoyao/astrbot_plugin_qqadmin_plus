@@ -141,18 +141,18 @@ async def send_lines(
         await event.send(event.plain_result(text))
 
 
-async def resolve_allow_ids(db, global_list, gid: str) -> list:
+async def resolve_allow_ids(db, global_list, gid: str, account: str) -> list:
     """取本群进群白名单（全局开关开启时返回全局白名单）"""
-    if await db.get(gid, "use_global_allow", False):
+    if await db.get(gid, "use_global_allow", False, account=account):
         return list(global_list.get("allow"))
-    return await db.get(gid, "allow_ids", [])
+    return await db.get(gid, "allow_ids", [], account=account)
 
 
-async def resolve_block_ids(db, global_list, gid: str) -> list:
+async def resolve_block_ids(db, global_list, gid: str, account: str) -> list:
     """取本群进群黑名单（全局开关开启时返回全局黑名单）"""
-    if await db.get(gid, "use_global_block", False):
+    if await db.get(gid, "use_global_block", False, account=account):
         return list(global_list.get("block"))
-    return await db.get(gid, "block_ids", [])
+    return await db.get(gid, "block_ids", [], account=account)
 
 
 def get_ats(event: AiocqhttpMessageEvent) -> list[str]:

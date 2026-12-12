@@ -38,10 +38,10 @@ class JoinEvents:
         self.state = state
         self.reviewer = reviewer
 
-    async def _get_group_name(self, gid: str) -> str:
+    async def _get_group_name(self, gid: str, account: str) -> str:
         if self._group_cache:
             try:
-                group = await self._group_cache.get_group(gid)
+                group = await self._group_cache.get_group(account, gid)
                 name = group.get("group_name", "")
                 if name:
                     return name
@@ -91,14 +91,15 @@ class JoinEvents:
             await self._on_increase(event, gid, uid, client)
 
     async def _on_join_request(self, event: AiocqhttpMessageEvent, raw: dict, gid: str, uid: str, client):
+        account = str(event.get_self_id())
         # 进群审核总开关
-        if not await self.db.get(gid, "join_switch"):
+        if not await self.db.get(gid, "join_switch", account=account):
             logger.debug(f"进群审核未开启，跳过: gid={gid} uid={uid}")
             return
         comment = raw.get("comment")
         flag = raw.get("flag", "")
         # 登记本次申请，用于多群同时申请判定
-        self.state.register_application(uid, gid, flag, await self._get_group_name(gid))
+        self.state.register_application(uid, gid, flag, await self._get_group_name(gid, account))
         try:
             info = unwrap_data(await client.get_stranger_info(user_id=int(uid))) or {}
             if not isinstance(info, dict):
@@ -110,7 +111,9 @@ class JoinEvents:
         level = None if info.get("isHideQQLevel") else safe_int(info.get("qqLevel") or info.get("level"), None)
 
         # 判断是否通过（满群时直接拒绝，白名单也不放行）
-        approve, reason, code = await self.reviewer.should_approve(gid, uid, comment, level, client=client)
+        approve, reason, code = await self.reviewer.should_approve(
+            gid, uid, account, comment, level, client=client
+        )
         logger.debug(f"进群判定: gid={gid} uid={uid} approve={approve} code={code} reason={reason}")
         # 清理缓存
         if approve is True:
@@ -132,6 +135,7 @@ class JoinEvents:
                     gid,
                     "join_silent_reasons",
                     ["full", "pending_full", "allow", "white_word", "block", "empty_msg"],
+                    account=account,
                 )
                 silent = set(silent or [])
                 if code in silent:
@@ -144,7 +148,7 @@ class JoinEvents:
             approve_msg = reason
 
         # 生成并发送通知
-        group_name = await self._get_group_name(gid)
+        group_name = await self._get_group_name(gid, account)
         tip = "批准/驳回" if approve is None else "自动审核"
         notice = f"【进群申请-{tip}】\n群：{group_name}\n昵称：{nickname}\nQQ：{uid}\nflag：{flag}\n等级：{level}"
         # 验证消息首尾的空白/换行只会影响排版，拼入前先清理，避免与分隔 \n 叠出空行
@@ -153,7 +157,7 @@ class JoinEvents:
         if approve_msg:
             notice += f"\n处理结果：{approve_msg}"
 
-        group_config = self.db.get_group_snapshot(gid)
+        group_config = self.db.get_group_snapshot(gid, account=account)
         sent_ids: list[str] = []
         if group_config.get("admin_audit", self.cfg.admin_audit):
             sent_ids = await self._send_admin(client, notice)
@@ -173,16 +177,24 @@ class JoinEvents:
             except Exception:
                 platform_id = None
             self.state.track_pending(
-                mid, gid, uid, nickname, flag, platform_id, comment if isinstance(comment, str) else None
+                mid,
+                gid,
+                uid,
+                nickname,
+                flag,
+                platform_id,
+                comment if isinstance(comment, str) else None,
+                account=account,
             )
 
     async def _on_leave(self, event: AiocqhttpMessageEvent, gid: str, uid: str):
-        should_block = await self.db.get(gid, "leave_block", False)
-        should_notify = await self.db.get(gid, "leave_notify", False)
+        account = str(event.get_self_id())
+        should_block = await self.db.get(gid, "leave_block", False, account=account)
+        should_notify = await self.db.get(gid, "leave_notify", False, account=account)
         if should_block:
-            allow_ids = await resolve_allow_ids(self.db, self.global_list, gid)
+            allow_ids = await resolve_allow_ids(self.db, self.global_list, gid, account)
             if uid not in allow_ids:
-                await self.reviewer.add_to_block(gid, uid)
+                await self.reviewer.add_to_block(gid, uid, account)
                 did_block = True
             else:
                 did_block = False
@@ -196,10 +208,11 @@ class JoinEvents:
             await event.send(event.plain_result(msg))
 
     async def _on_increase(self, event: AiocqhttpMessageEvent, gid: str, uid: str, client):
+        account = str(event.get_self_id())
         # 有人进群（含站外直接审批）：对账清除其待审批登记，待审核计数不再占位
         self.state.drop_pending(lambda k, r: r.get("gid") == gid and r.get("uid") == uid)
         # 进群欢迎
-        join_welcome = await self.db.get(gid, "join_welcome")
+        join_welcome = await self.db.get(gid, "join_welcome", account=account)
         if join_welcome:
             nickname = await get_nickname(event, uid)
             template = str(join_welcome)
@@ -224,7 +237,7 @@ class JoinEvents:
             else:
                 await event.send(event.plain_result(welcome))
         # 进群禁言
-        join_ban_time = await self.db.get(gid, "join_ban_time", 0)
+        join_ban_time = await self.db.get(gid, "join_ban_time", 0, account=account)
         if join_ban_time > 0:
             try:
                 await client.set_group_ban(

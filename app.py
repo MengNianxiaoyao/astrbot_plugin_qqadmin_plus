@@ -36,7 +36,11 @@ class QQAdminApp:
         self.cfg = PluginConfig(config, context)
         self.db = QQAdminDB(self.cfg)
         self.db.default_cfg = self.cfg.build_group_default_config()
-        self.group_cache = QQGroupInfoCache(context, self.db)
+        self.group_cache = QQGroupInfoCache(
+            context,
+            self.db,
+            known_accounts_path=self.cfg.data_dir / "accounts.json",
+        )
         self.global_list = QQAdminGlobalList(self.cfg.data_dir)
         self.permissions = PermissionManager(self.cfg, self.db)
 
@@ -68,8 +72,10 @@ class QQAdminApp:
         self.web.register_routes()
 
     async def start(self) -> None:
-        """初始化存储，并恢复依赖平台连接的定时任务。"""
+        """初始化存储，发现插件账号，并恢复依赖平台连接的定时任务。"""
         await self.db.init()
+        # 账号可用后把旧库的共享配置迁移到各账号（幂等；未连上时下次平台加载再试）
+        await self.group_cache.list_accounts()
         self.spawn(self.curfew.initialize())
         self.spawn(self.lottery.initialize())
 
@@ -81,7 +87,8 @@ class QQAdminApp:
         await self.db.close()
 
     def on_platform_loaded(self) -> None:
-        """平台（重）加载后补齐宵禁与抽奖任务，initialize 内部幂等。"""
+        """平台（重）加载后重新发现账号并补齐宵禁与抽奖任务，initialize 内部幂等。"""
+        self.spawn(self.group_cache.list_accounts())
         self.spawn(self.curfew.initialize())
         self.spawn(self.lottery.initialize())
 
