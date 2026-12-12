@@ -99,7 +99,7 @@ class JoinEvents:
         comment = raw.get("comment")
         flag = raw.get("flag", "")
         # 登记本次申请，用于多群同时申请判定
-        self.state.register_application(uid, gid, flag, await self._get_group_name(gid, account))
+        self.state.register_application(uid, gid, flag, await self._get_group_name(gid, account), account)
         try:
             info = unwrap_data(await client.get_stranger_info(user_id=int(uid))) or {}
             if not isinstance(info, dict):

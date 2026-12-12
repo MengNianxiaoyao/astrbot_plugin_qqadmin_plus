@@ -31,9 +31,9 @@ from .web import QQAdminWebController
 class QQAdminApp:
     """插件运行时容器，持有全部业务对象与后台任务。"""
 
-    def __init__(self, context: Context, config: AstrBotConfig):
+    def __init__(self, context: Context, config: AstrBotConfig, plugin_name: str | None = None):
         self.context = context
-        self.cfg = PluginConfig(config, context)
+        self.cfg = PluginConfig(config, context, plugin_name=plugin_name)
         self.db = QQAdminDB(self.cfg)
         self.db.default_cfg = self.cfg.build_group_default_config()
         self.group_cache = QQGroupInfoCache(

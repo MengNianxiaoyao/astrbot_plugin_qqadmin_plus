@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS account_default (
 );
 """
 
+_META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
 
 @dataclass
 class _AccountStore:
@@ -45,6 +52,8 @@ class _AccountStore:
     cache: dict[str, dict] = field(default_factory=dict)
     snapshot_cache: dict[str, dict] = field(default_factory=dict)
     account_default: dict | None = None
+    # 旧库共享行是否仍可为该账号兜底；adopt_legacy 迁移后关闭，避免重置被共享行复活
+    legacy_open: bool = True
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -128,6 +137,7 @@ class QQAdminDB:
         conn.row_factory = sqlite3.Row
         conn.execute(_GROUPS_SCHEMA)
         conn.execute(_ACCOUNT_DEFAULT_SCHEMA)
+        conn.execute(_META_SCHEMA)
         conn.commit()
 
         store = _AccountStore(account=account, path=path, conn=conn)
@@ -161,6 +171,10 @@ class QQAdminDB:
             else:
                 if isinstance(data, dict):
                     store.account_default = data
+
+        # 已迁移过共享行的账号在重启后不再回退旧库，避免重置被共享行复活
+        adopted = store.conn.execute("SELECT value FROM meta WHERE key = 'legacy_adopted';").fetchone()
+        store.legacy_open = adopted is None
 
     def _import_legacy_store(self, store: _AccountStore) -> None:
         path = self.legacy_db_path
@@ -229,10 +243,12 @@ class QQAdminDB:
 
     # ============================== 旧库迁移 ==============================
 
-    async def adopt_legacy(self, accounts: list[str] | set[str]) -> int:
-        """把共享行复制给每个已知账号，完成后删除旧库共享行；返回迁移条数。
+    async def adopt_legacy(self, accounts: list[str] | set[str], *, complete: bool = True) -> int:
+        """把共享行复制给已知账号，返回迁移条数。
 
-        只在拿到至少一个账号时执行；重复调用幂等，已存在的账号行不会被覆盖。
+        complete 为 True 时视为账号已全部发现，复制后删除旧库共享行；为 False
+        时保留共享行，等后续账号上线再复制，避免暂时离线的账号拿不到旧配置。
+        重复调用幂等，已存在的账号行不会被覆盖。
         """
         account_ids = sorted({str(a).strip() for a in accounts if str(a).strip()})
         if not account_ids or not self._initialized or not self._shared:
@@ -242,15 +258,24 @@ class QQAdminDB:
         for account in account_ids:
             store = self._store(account)
             async with store.write_lock:
+                if not store.legacy_open:
+                    continue
                 for gid, data in self._shared.items():
                     if gid in store.cache:
                         continue
                     store.cache[gid] = copy.deepcopy(data)
                     self._save_to_db(store, gid, store.cache[gid])
                     copied += 1
+                store.legacy_open = False
+                store.conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('legacy_adopted', '1') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+                )
+                store.conn.commit()
 
-        self._shared.clear()
-        self._delete_legacy_shared()
+        if complete:
+            self._shared.clear()
+            self._delete_legacy_shared()
         if copied:
             logger.info("QQAdminDB migrated %d legacy group configs to account stores", copied)
         return copied
@@ -360,10 +385,10 @@ class QQAdminDB:
         return data.get(self.FOLLOW_DEFAULT_MARKER, True) is not False
 
     def _row(self, gid: str, account: str) -> dict | None:
-        """取账号行；不存在时回退到旧库共享行（迁移窗口内）。"""
+        """取账号行；迁移完成前才回退到旧库共享行。"""
         store = self._store(account)
         row = store.cache.get(str(gid))
-        if row is None:
+        if row is None and store.legacy_open:
             row = self._shared.get(str(gid))
         return row
 

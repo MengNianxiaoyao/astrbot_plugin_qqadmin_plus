@@ -40,13 +40,14 @@ def lottery_result(event: AiocqhttpMessageEvent, text: str):
 class QQAdminPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
-        self.app = QQAdminApp(context, config)
+        self.app = QQAdminApp(context, config, plugin_name=getattr(self, "name", None))
         # 权限装饰器按插件实例取服务（见 permission.manager._service_for）
         self.permissions = self.app.permissions
-        self.app.register_web_api()
 
     async def initialize(self):
         await self.app.start()
+        # 存储与旧库迁移完成后再开放面板路由，避免初始化前的写入被默认配置覆盖
+        self.app.register_web_api()
 
     async def terminate(self):
         await self.app.stop()

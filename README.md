@@ -7,7 +7,7 @@ _✨ QQ群管插件 ✨_
 
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue.svg)](https://www.python.org/)
-[![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.29.0-orange.svg)](https://github.com/Soulter/AstrBot)
+[![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.30.4-orange.svg)](https://github.com/Soulter/AstrBot)
 [![Original](https://img.shields.io/badge/Original-Zhalstar-blue.svg)](https://github.com/Zhalstar/astrbot_plugin_qqadmin)
 
 </div>
@@ -21,9 +21,9 @@ _✨ QQ群管插件 ✨_
 
 ## 📦 安装与环境
 
-- 要求：`AstrBot >= 4.29.0`，`Python 3.12+`，已接入 `aiocqhttp` 平台的 QQ 机器人。
+- 要求：`AstrBot >= 4.30.4`，`Python 3.12+`，已接入 `aiocqhttp` 平台的 QQ 机器人。
 - 安装：在 AstrBot 插件市场搜索 `astrbot_plugin_qqadmin_plus`，点击安装即可。
-- 数据目录：插件数据存放在 AstrBot 数据目录下的 `astrbot_plugin_qqadmin_plus/`；每个 bot QQ 的群配置、白/黑名单与全局禁词放在 `data/<bot QQ>/` 下，全局默认模板、账号映射、宵禁/抽奖/群文件等公共数据在根目录。
+- 数据目录：插件数据位于 AstrBot 的 `data/plugin_data/astrbot_plugin_qqadmin_plus/`；每个 bot QQ 的群配置、白/黑名单与全局禁词在对应的 `<bot QQ>/` 子目录；全局默认模板由 AstrBot 原生插件配置提供，账号映射、宵禁/抽奖/群文件等公共数据在插件数据根目录。
 
 ## 🧱 项目结构
 

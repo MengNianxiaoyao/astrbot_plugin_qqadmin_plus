@@ -153,8 +153,8 @@ class JoinState:
                     self.pending.pop(key, None)
         self._save_pending()
 
-    def register_application(self, uid: str, gid: str, flag: str, name: str):
-        """登记一次进群申请，并清理过期记录。"""
+    def register_application(self, uid: str, gid: str, flag: str, name: str, account: str = ""):
+        """登记一次进群申请，并清理过期记录；account 用于区分同一用户在不同账号下的申请。"""
         now = time.time()
         expiry = now - APPLIED_TTL
         for u in list(self.applied):
@@ -169,7 +169,12 @@ class JoinState:
             oldest = sorted((r.get("ts", now), u, g) for u, groups in self.applied.items() for g, r in groups.items())
             for _, u, g in oldest[: total - 1000]:
                 self.applied.get(u, {}).pop(g, None)
-        self.applied.setdefault(uid, {})[gid] = {"flag": flag, "ts": now, "name": name or gid}
+        self.applied.setdefault(uid, {})[gid] = {
+            "flag": flag,
+            "ts": now,
+            "name": name or gid,
+            "account": str(account or ""),
+        }
 
     def drop_application(self, uid: str, gid: str):
         """清除指定用户的指定群申请记录（申请已落定）。"""
@@ -190,16 +195,20 @@ class JoinState:
             if not groups:
                 self.applied.pop(u, None)
 
-    def find_earlier_application(self, uid: str, gid: str) -> str | None:
-        """查找同一用户在其他群更早的待定申请，返回群名（无则返回 None）。"""
+    def find_earlier_application(self, uid: str, gid: str, account: str = "") -> str | None:
+        """查找同一用户在同一账号管理的其他群更早的待定申请，返回群名（无则返回 None）。"""
         recs = self.applied.get(uid, {})
         mine = recs.get(gid)
         if not mine:
             return None
+        account = str(account or "")
         my_key = (mine.get("ts", 0), gid)
         earliest = None
         for g, r in recs.items():
             if g == gid:
+                continue
+            entry_account = str(r.get("account") or "")
+            if account and entry_account and entry_account != account:
                 continue
             key = (r.get("ts", 0), g)
             if key < my_key and (earliest is None or key < earliest[0]):

@@ -162,7 +162,7 @@ class JoinReviewer:
         full_reject = await get_config(gid, "join_full_reject", True)
         single_group = await get_config(gid, "join_single_group", False)
         other = await self._find_other_group(gid, uid, account, client) if single_group else None
-        earlier = self.state.find_earlier_application(uid, gid) if single_group and not other else None
+        earlier = self.state.find_earlier_application(uid, gid, account) if single_group and not other else None
         max_fail = await get_config(gid, "join_max_time", 3)
         counts = await self._group_counts(gid, client) if full_reject else None
         slots_left = counts[1] - counts[0] if counts else None

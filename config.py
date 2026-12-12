@@ -19,7 +19,8 @@ from types import UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.star import Context, StarTools
+from astrbot.api.star import Context
+from astrbot.api.util import get_astrbot_plugin_data_path
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 
 from .utils import load_json, save_json_atomic
@@ -131,15 +132,17 @@ class PluginConfig(ConfigNode):
 
     _db_version = 3
 
-    def __init__(self, cfg: AstrBotConfig, context: Context):
+    def __init__(self, cfg: AstrBotConfig, context: Context, plugin_name: str | None = None):
         super().__init__(cfg)
         self.context = context
         self.admins_id = self._clean_ids(context.get_config().get("admins_id", []))
 
         # 以本文件所在目录为插件根，兼容源码部署与桌面打包运行
         self.plugin_dir = Path(__file__).resolve().parent
-        self.plugin_name = self.plugin_dir.name
-        self.data_dir = StarTools.get_data_dir(self.plugin_name)
+        # 数据目录使用插件元数据名称，避免安装目录改名后读写到另一份数据
+        self.plugin_name = plugin_name or self.plugin_dir.name
+        self.data_dir = Path(get_astrbot_plugin_data_path()) / self.plugin_name
+        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.schema = self._load_schema()
 
         # 旧版单库路径：只用于把历史数据迁移到 data/<bot QQ>/groups.db

@@ -1,4 +1,9 @@
 {
+  "metadata": {
+    "display_name": "QQ群管Plus",
+    "short_desc": "QQ 群管理面板与自动审核工具",
+    "desc": "QQ群管插件（Fork自Zhalstar/astrbot_plugin_qqadmin），功能包括：禁言、全体禁言、踢人、拉黑、改群昵称、改头衔、设管理员、设精华、撤回消息、改群头像、改群名、发群公告、整理群友信息等等"
+  },
   "views": {
     "settings": {
       "title": "QQ群管Plus",

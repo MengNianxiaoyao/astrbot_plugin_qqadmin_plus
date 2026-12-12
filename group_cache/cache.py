@@ -141,7 +141,10 @@ class QQGroupInfoCache:
                 seen.add(bot_id)
                 entries.append({"bot_id": bot_id, "platform_id": platform_id, "online": False})
 
-        await self.db.adopt_legacy([entry["bot_id"] for entry in entries])
+        # 仍有适配器未解析出 bot QQ（未登录且无历史映射）时先保留旧库共享行，
+        # 等它上线后再迁移，避免暂时离线的账号拿不到旧配置。
+        unresolved = any(not bot_id and platform_id not in self._known for platform_id, bot_id, _ in probed)
+        await self.db.adopt_legacy([entry["bot_id"] for entry in entries], complete=not unresolved)
         return entries
 
     async def _probe_adapter(self, inst: AiocqhttpAdapter) -> tuple[str, str, bool]:

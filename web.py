@@ -3,7 +3,7 @@
 - register_routes 注册 /api/v1/plugins/extensions/astrbot_plugin_qqadmin_plus/*；
   前端经 window.AstrBotPluginView bridge 用相对路径（如 settings/bootstrap）调用。
 - 群相关接口都带 account（插件账号）参数，前端把当前选择的账号透传进来。
-- 请求/响应使用 astrbot.api.web（要求 AstrBot >= 4.29.0，见 metadata.yaml）；
+- 请求/响应使用 astrbot.api.web（要求 AstrBot >= 4.30.4，见 metadata.yaml）；
   _wrap_handler 统一把 ValueError 转 400、未知异常转 500。
 - 具体逻辑委托 QQAdminPageService，本文件只做参数解析。
 """

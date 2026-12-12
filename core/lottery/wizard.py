@@ -4,13 +4,13 @@ import re
 from typing import Any
 
 from astrbot.api import logger
-from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-    AiocqhttpMessageEvent,
-)
-from astrbot.core.utils.session_waiter import (
+from astrbot.api.util import (
     SessionController,
     SessionFilter,
     session_waiter,
+)
+from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+    AiocqhttpMessageEvent,
 )
 
 from ...utils import extract_list, send_lines

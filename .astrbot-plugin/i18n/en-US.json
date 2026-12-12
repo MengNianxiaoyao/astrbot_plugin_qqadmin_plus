@@ -1,4 +1,9 @@
 {
+  "metadata": {
+    "display_name": "QQ Group Admin Plus",
+    "short_desc": "QQ group management panel and automatic approval tools",
+    "desc": "QQ group management plugin (forked from Zhalstar/astrbot_plugin_qqadmin): mute, whole-group mute, kick, block, rename, titles, admins, highlights, recall, group avatar/name, announcements, member cleanup and more."
+  },
   "views": {
     "settings": {
       "title": "QQ Group Admin Plus",

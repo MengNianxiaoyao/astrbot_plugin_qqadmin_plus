@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from astrbot.api import logger
+from astrbot.api.util import SessionController, session_waiter
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
-from astrbot.core.utils.session_waiter import SessionController, session_waiter
 
 from ..data import QQAdminDB, QQAdminGlobalList
 from ..utils import chunk_lines, extract_list, format_time, resolve_allow_ids, safe_int, send_lines
