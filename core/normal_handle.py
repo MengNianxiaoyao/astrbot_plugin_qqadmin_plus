@@ -14,7 +14,7 @@ from astrbot.core.utils.quoted_message_parser import extract_quoted_message_imag
 
 from ..config import PluginConfig
 from ..data import QQAdminDB, QQAdminGlobalList
-from ..utils import format_time, get_nickname, resolve_target_ids, unwrap_data
+from ..utils import format_time, get_nickname, resolve_target_ids
 
 _TARGET_HINT = "（请使用真正的 @ 或引用其消息）"
 
@@ -43,10 +43,7 @@ class NormalHandle:
                 ban_time = int(str(ban_time).strip())
             except (TypeError, ValueError):
                 ban_time = None
-        if ban_time is None:
-            ban_time = self.cfg.get_ban_time_with_range(group_config.get("random_ban_time"), None)
-        else:
-            ban_time = self.cfg.get_ban_time_with_range(group_config.get("random_ban_time"), ban_time)
+        ban_time = self.cfg.get_ban_time_with_range(group_config.get("random_ban_time"), ban_time)
         tids = [target_id] if target_id else await resolve_target_ids(event)
         if not tids:
             return f"未指定要禁言的用户{_TARGET_HINT}"
@@ -197,7 +194,7 @@ class NormalHandle:
     ):
         if message_id:
             try:
-                message = unwrap_data(await event.bot.get_msg(message_id=int(message_id)))
+                message = await event.bot.get_msg(message_id=int(message_id))
             except Exception as e:
                 logger.warning(f"获取精华目标消息失败: {e}")
                 return "无法确认目标消息所属群，请稍后重试"
@@ -257,7 +254,6 @@ class NormalHandle:
         except Exception as e:
             logger.warning(f"获取群精华失败: {e}")
             return f"获取群精华失败：{e}"
-        essence_data = unwrap_data(essence_data)
         if not isinstance(essence_data, list) or not essence_data:
             return "没有群精华消息"
 

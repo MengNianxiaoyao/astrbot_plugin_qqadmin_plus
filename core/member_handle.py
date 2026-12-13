@@ -112,13 +112,14 @@ class MemberHandle:
                 )
         return candidates
 
-    async def _filter_allowlist(
+    def _filter_allowlist(
         self, group_id: str, candidates: list[_Candidate], account: str
     ) -> tuple[list[_Candidate], int]:
         """去掉白名单成员，返回剩余候选与跳过数量"""
-        if not await self.db.get(group_id, "clear_skip_allow", True, account=account):
+        config = self.db.get_group_snapshot(group_id, account=account)
+        if not config.get("clear_skip_allow", True):
             return candidates, 0
-        allow_ids = {str(uid) for uid in await resolve_allow_ids(self.db, self.global_list, group_id, account)}
+        allow_ids = {str(uid) for uid in resolve_allow_ids(config, self.global_list, account)}
         kept = [c for c in candidates if c.user_id not in allow_ids]
         return kept, len(candidates) - len(kept)
 
@@ -201,13 +202,11 @@ class MemberHandle:
 
         async with lock:
             sender_id = event.get_sender_id()
+            account = event.get_self_id()
+            config = self.db.get_group_snapshot(group_id, account=account)
             # AstrBot 命令参数可能以字符串传入，先归一化，非法值回退本群默认
-            inactive_days = safe_int(inactive_days, None) if inactive_days is not None else None
-            under_level = safe_int(under_level, None) if under_level is not None else None
-            if inactive_days is None:
-                inactive_days = await self.db.get(group_id, "clear_inactive_days", 30, account=event.get_self_id())
-            if under_level is None:
-                under_level = await self.db.get(group_id, "clear_under_level", 10, account=event.get_self_id())
+            inactive_days = safe_int(inactive_days, config.get("clear_inactive_days", 30))
+            under_level = safe_int(under_level, config.get("clear_under_level", 10))
 
             await event.send(event.plain_result("正在获取群友信息，请稍候……"))
             members, error = await self._fetch_members(event, group_id)
@@ -220,9 +219,9 @@ class MemberHandle:
                 inactive_days,
                 under_level,
                 int(datetime.now().timestamp()),
-                self_id=str(event.get_self_id()),
+                self_id=account,
             )
-            candidates, skipped = await self._filter_allowlist(group_id, candidates, str(event.get_self_id()))
+            candidates, skipped = self._filter_allowlist(group_id, candidates, account)
             if not candidates:
                 await event.send(
                     event.plain_result(

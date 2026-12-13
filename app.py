@@ -94,7 +94,7 @@ class QQAdminApp:
         self.web.unregister_routes()
         self.banpro.stop()
         self._watch_clients(stop=True)
-        await self._cancel_bg_tasks()
+        await asyncio.gather(*self._background.cancel(), return_exceptions=True)
         await self.lottery.stop()
         await self.curfew.stop_all_tasks()
         await self.db.close()
@@ -126,8 +126,3 @@ class QQAdminApp:
     def spawn(self, coro) -> None:
         """保留后台任务引用，避免被回收，并统一记录异常。"""
         self._background.spawn(coro)
-
-    async def _cancel_bg_tasks(self) -> None:
-        tasks = self._background.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)

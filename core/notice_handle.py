@@ -14,7 +14,7 @@ from astrbot.core.utils.datetime_utils import generate_timestamp_id
 from astrbot.core.utils.quoted_message_parser import extract_quoted_message_images
 
 from ..config import PluginConfig
-from ..utils import download_file, format_time, unwrap_data
+from ..utils import download_file, format_time
 
 
 class NoticeHandle:
@@ -122,7 +122,6 @@ class NoticeHandle:
             logger.warning(f"获取群公告失败: {last_error}")
             return "获取群公告失败"
 
-        notices = unwrap_data(notices)
         if not isinstance(notices, list):
             return "当前群没有群公告"
 

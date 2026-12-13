@@ -12,7 +12,7 @@ from functools import wraps
 from typing import Any
 
 from .levels import PermLevel
-from .manager import perm_required
+from .manager import perm_required, permission_manager_for
 
 _Gen = AsyncGenerator[Any, Any]
 
@@ -93,7 +93,7 @@ def llm_guarded_for(func: Callable[..., Awaitable[Any]]) -> Callable[..., _Gen]:
 
     @wraps(func)
     async def wrapper(plugin_instance: Any, event: Any, *args: Any, **kwargs: Any) -> _Gen:
-        service = getattr(plugin_instance, "permissions", None)
+        service = permission_manager_for(plugin_instance)
         if service is None:
             yield "内部错误：权限系统未正确加载"
             return

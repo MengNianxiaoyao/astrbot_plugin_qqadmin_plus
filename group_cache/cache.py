@@ -23,10 +23,9 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
 )
 
 from ..data import QQAdminDB
-from ..utils import extract_list, get_group_member, load_json, safe_int, save_json_atomic, unwrap_data
+from ..utils import extract_list, get_group_member, load_json, safe_int, save_json_atomic
 from .normalize import (
     build_fallback_group,
-    extract_object,
     format_error,
     needs_detail_refresh,
     normalize_bot_role,
@@ -190,8 +189,7 @@ class QQGroupInfoCache:
             result = await asyncio.wait_for(client.get_login_info(), LOGIN_TIMEOUT_SECONDS)
         except Exception:
             return {}
-        info = unwrap_data(result)
-        return info if isinstance(info, dict) else {}
+        return result or {}
 
     def _remember(self, platform_id: str, bot_id: str) -> None:
         if not platform_id or self._known.get(platform_id) == bot_id:
@@ -435,13 +433,10 @@ class QQGroupInfoCache:
             formatted = format_error(exc)
             logger.warning("Failed to load QQ group list via %s: %s", label, formatted)
             return [], f"{label}: {formatted}"
-        items = extract_list(result)
-        if not items and not (
-            isinstance(result, list) or (isinstance(result, dict) and isinstance(result.get("data"), list))
-        ):
+        if not isinstance(result, list):
             logger.warning("QQ group list via %s returned unexpected result: %s", label, repr(result)[:500])
             return [], f"{label}：接口返回异常"
-        return items, None
+        return extract_list(result), None
 
     def _add_db_fallbacks(
         self,
@@ -518,7 +513,7 @@ class QQGroupInfoCache:
         await self._gather_limited(_load(group_id) for group_id in sorted(group_ids))
         return sorted(failed_ids)
 
-    def _parse_group_detail(self, info: dict[str, Any]) -> dict[str, Any] | None:
+    def _parse_group_detail(self, info: dict[str, Any] | None) -> dict[str, Any] | None:
         if not info:
             return None
         detail = normalize_group_summary(info)
@@ -543,7 +538,7 @@ class QQGroupInfoCache:
         except Exception as exc:
             logger.debug("Failed to fetch QQ group detail for %s via bot %s: %s", group_id, account, format_error(exc))
             return None
-        return self._parse_group_detail(extract_object(result))
+        return self._parse_group_detail(result)
 
     async def _hydrate_bot_roles(self, account: str, state: _AccountState, force: bool = False) -> None:
         async with state.role_lock:

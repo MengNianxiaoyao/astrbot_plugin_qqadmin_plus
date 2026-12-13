@@ -4,7 +4,7 @@
 - get_group_member / get_nickname：群资料带超时，昵称自动降级陌生人资料。
 - send_lines：按行分片发送，一行内容不会按字数截断。
 - get_ats 排除 Bot 自身；parse_bool 认“开/关/on/off/1/0”等，非法回 default。
-- unwrap_data / extract_list / extract_dicts：OneBot 响应取数的唯一出口。
+- extract_list / extract_dicts：从 aiocqhttp 已解包的 OneBot data 中取值。
 - TTLCache / BackgroundTasks：带 TTL 的缓存与后台任务集合的共用实现。
 - parse_cq_to_chain 只认 at/image，未知类型/非法参数保留原文不丢弃；
   本地图片必须落在 allowed_roots 内，否则拦截为占位符（防任意文件读取）。
@@ -76,36 +76,21 @@ async def get_group_member(
     timeout_secs: float = 10.0,
     no_cache: bool = False,
 ) -> dict:
-    """取群成员资料（等级/头衔/名片）；超时、接口失败或成员不存在返回空 dict。
-
-    OneBot 查不到成员时返回 ``{"status": "failed", "retcode": 200, "data": null,
-    "message": "群成员未找到"}`` 而不抛异常，必须按空结果处理，否则调用方会把
-    失败响应当成成员资料（例如误判“已在群里”、抽奖门槛显示 0 级）。
-    """
+    """取群成员资料；超时或接口失败返回空 dict。"""
     gid = str(group_id or "")
     uid = str(user_id or "")
     if client is None or not gid.isdigit() or not uid.isdigit():
         return {}
     try:
-        try:
-            kwargs = {"no_cache": True} if no_cache else {}
-            info = await asyncio.wait_for(
-                client.get_group_member_info(group_id=int(gid), user_id=int(uid), **kwargs),
-                timeout_secs,
-            )
-        except TypeError:
-            if not no_cache:
-                raise
-            # 部分 OneBot 实现不认 no_cache，退回普通查询
-            info = await asyncio.wait_for(
-                client.get_group_member_info(group_id=int(gid), user_id=int(uid)),
-                timeout_secs,
-            )
+        kwargs = {"no_cache": True} if no_cache else {}
+        info = await asyncio.wait_for(
+            client.get_group_member_info(group_id=int(gid), user_id=int(uid), **kwargs),
+            timeout_secs,
+        )
     except Exception as e:
         logger.debug(f"获取群成员资料失败({gid}/{uid}): {e}")
         return {}
-    info = unwrap_data(info)
-    return info if isinstance(info, dict) else {}
+    return info or {}
 
 
 async def get_nickname(
@@ -126,11 +111,9 @@ async def get_nickname(
     # 群资料没拿到就降级到陌生人资料
     if not info:
         try:
-            info = unwrap_data(await asyncio.wait_for(client.get_stranger_info(user_id=uid), timeout_secs)) or {}
-            if not isinstance(info, dict):
-                info = {}
+            info = await asyncio.wait_for(client.get_stranger_info(user_id=uid), timeout_secs) or {}
         except Exception:
-            info = {}
+            return str(uid)
 
     # 依次取群名片、QQ 昵称、通用 nick，兜底数字 UID
     return info.get("card") or info.get("nickname") or info.get("nick") or str(uid)
@@ -158,18 +141,18 @@ async def send_lines(
         await event.send(event.plain_result(text))
 
 
-async def resolve_allow_ids(db, global_list, gid: str, account: str) -> list:
+def resolve_allow_ids(config: dict, global_list, account: str) -> list:
     """取本群进群白名单（全局开关开启时返回该账号的全局白名单）"""
-    if await db.get(gid, "use_global_allow", False, account=account):
-        return list(global_list.get("allow", account))
-    return await db.get(gid, "allow_ids", [], account=account)
+    if config.get("use_global_allow"):
+        return global_list.get("allow", account)
+    return config.get("allow_ids", [])
 
 
-async def resolve_block_ids(db, global_list, gid: str, account: str) -> list:
+def resolve_block_ids(config: dict, global_list, account: str) -> list:
     """取本群进群黑名单（全局开关开启时返回该账号的全局黑名单）"""
-    if await db.get(gid, "use_global_block", False, account=account):
-        return list(global_list.get("block", account))
-    return await db.get(gid, "block_ids", [], account=account)
+    if config.get("use_global_block"):
+        return global_list.get("block", account)
+    return config.get("block_ids", [])
 
 
 def get_ats(event: AiocqhttpMessageEvent) -> list[str]:
@@ -194,6 +177,20 @@ def is_group_admin(event: AiocqhttpMessageEvent) -> bool:
     sender = raw.get("sender") if isinstance(raw, dict) else None
     role = str((sender or {}).get("role", "")).lower()
     return role in {"owner", "admin"}
+
+
+def get_moderation_config(event: AiocqhttpMessageEvent, admins_id: list[str], db) -> dict:
+    """禁词和刷屏共用本次事件的只读快照，管理员返回空配置以豁免。"""
+    key = "qqadmin_plus.moderation"
+    cached = event.get_extra(key)
+    if cached is not None and cached[0] is db.snapshot_token:
+        return cached[1]
+    if event.get_sender_id() in admins_id or is_group_admin(event):
+        config = {}
+    else:
+        config = db.get_group_snapshot(event.get_group_id(), account=event.get_self_id())
+    event.set_extra(key, (db.snapshot_token, config))
+    return config
 
 
 def get_reply_message_id(event: AiocqhttpMessageEvent) -> str | None:
@@ -245,7 +242,7 @@ async def _resolve_plain_at_ids(event: AiocqhttpMessageEvent) -> list[str]:
     bot_id = str(event.get_self_id())
     member_ids: set[str] = set()
     name_uids: dict[str, set[str]] = {}
-    for member in members or []:
+    for member in members:
         uid = str(member.get("user_id") or "")
         if not uid.isdigit() or uid == bot_id:
             continue
@@ -278,81 +275,37 @@ async def resolve_target_ids(event: AiocqhttpMessageEvent, *, include_reply: boo
 
     权限校验与业务处理共用一次群成员查询。
     """
-    cache_attr = "_qqadmin_targets_reply" if include_reply else "_qqadmin_targets_at"
-    cached = getattr(event, cache_attr, None)
+    cache_key = "qqadmin_plus.targets_reply" if include_reply else "qqadmin_plus.targets_at"
+    cached = event.get_extra(cache_key)
     if cached is not None:
         return list(cached)
 
     tids = get_target_ids(event) if include_reply else get_ats(event)
     if not tids:
         tids = await _resolve_plain_at_ids(event)
-    try:
-        setattr(event, cache_attr, tids)
-    except Exception:
-        pass
+    event.set_extra(cache_key, tids)
     return list(tids)
 
 
-def unwrap_data(result: Any) -> Any:
-    """解开 OneBot 响应外层的 ``{"data": ...}`` 包裹。
-
-    标准 aiocqhttp 的 ``call_action`` 已返回 data 字段本体；个别实现或二次封装
-    仍返回完整响应体。统一在此解开，避免同一兼容判断散落在各业务模块。
-    失败响应（``status`` 为 failed/error、``retcode`` 非 0、``data`` 为 null）一律
-    返回 ``{}``，调用方按“没有数据”处理，不会把失败信息当成业务数据。
-    """
-    if not isinstance(result, dict):
-        return result
-    if result.get("status") in {"failed", "error"}:
-        return {}
-    if "retcode" in result and str(result.get("retcode")) != "0":
-        return {}
-    data = result.get("data")
-    if isinstance(data, dict | list):
-        return data
-    if "data" in result and data is None:
-        return {}
-    return result
-
-
 def extract_list(result: Any) -> list[dict]:
-    """从 OneBot 响应中取裸列表里的 dict 条目（兼容 ``{"data": [...]}`` 包裹）。"""
-    holder = unwrap_data(result)
-    if isinstance(holder, list):
-        return [item for item in holder if isinstance(item, dict)]
-    return []
+    """从 aiocqhttp 返回的 OneBot data 列表中取 dict 条目。"""
+    return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
 
 
-def extract_dicts(result: Any, key: str) -> list[dict]:
-    """从 OneBot 响应的 ``key`` 字段取 dict 列表，非 dict 条目直接丢弃。"""
-    holder = unwrap_data(result)
-    raw = holder.get(key, []) if isinstance(holder, dict) else []
-    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+def extract_dicts(result: dict | None, key: str) -> list[dict]:
+    """从 aiocqhttp 返回的 OneBot data 字典字段中取 dict 列表。"""
+    return extract_list(result.get(key)) if result else []
 
 
-def extract_messages(result: Any) -> list[dict]:
-    """从群消息历史响应中提取消息列表，非 dict 条目直接丢弃。
-
-    兼容 {"messages": [...]}（aiocqhttp 已解开 data）、
-    {"data": {"messages": [...]}}（二次封装）与裸 list。
-    """
-    holder = unwrap_data(result)
-    if isinstance(holder, list):
-        return [item for item in holder if isinstance(item, dict)]
-    return extract_dicts(holder, "messages")
+def extract_messages(result: dict | list | None) -> list[dict]:
+    """群历史消息的 data 可以是消息列表或包含 messages 的字典。"""
+    return extract_list(result) if isinstance(result, list) else extract_dicts(result, "messages")
 
 
-def extract_message_id(result) -> str | None:
-    """从 send 类接口的返回结果中提取消息ID（兼容 dict / 带属性对象 / None 多种形态）。"""
-    if result is None:
-        return None
-    data = unwrap_data(result)
-    if isinstance(data, dict) and data.get("message_id"):
-        return str(data["message_id"])
-    if isinstance(result, dict) and result.get("message_id"):
-        return str(result["message_id"])
-    mid = getattr(result, "message_id", None)
-    return str(mid) if mid else None
+def extract_message_id(result: dict | None) -> str | None:
+    """从 aiocqhttp send 类接口返回的 OneBot data 字典中提取消息 ID。"""
+    message_id = result.get("message_id") if result else None
+    return str(message_id) if message_id else None
 
 
 def format_time(timestamp, fmt: str = "%Y-%m-%d", tz=None):

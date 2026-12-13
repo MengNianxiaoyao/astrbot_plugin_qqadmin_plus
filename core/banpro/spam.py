@@ -2,6 +2,7 @@
 
 import time
 from collections import deque
+from itertools import pairwise
 
 from astrbot.api import logger
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
@@ -10,7 +11,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 
 from ...config import PluginConfig
 from ...data import QQAdminDB
-from ...utils import get_nickname, is_group_admin
+from ...utils import get_moderation_config, get_nickname
 
 # 状态清理检查的最小间隔（秒）：避免每条群消息都全量扫一遍
 _SWEEP_INTERVAL = 60
@@ -35,33 +36,34 @@ class SpamDetector:
         """刷屏禁言"""
         group_id = event.get_group_id()
         key = (event.get_self_id(), group_id)
-        sender_id = str(event.get_sender_id())
-        snapshot = self.db.get_group_snapshot(group_id, account=event.get_self_id())
-        ban_time = snapshot.get("spamming_ban_time", 0)
-        if sender_id == str(event.get_self_id()) or ban_time <= 0 or len(event.get_messages()) == 0:
+        sender_id = event.get_sender_id()
+        if sender_id == key[0] or not event.get_messages():
             return
-        if sender_id in self.cfg.admins_id or is_group_admin(event):
+
+        snapshot = get_moderation_config(event, self.cfg.admins_id, self.db)
+        ban_time = snapshot.get("spamming_ban_time", 0)
+        if ban_time <= 0:
             return
 
         now = time.time()
-        group_banned = self.last_banned_time.setdefault(key, {})
-        if now - group_banned.get(sender_id, 0) < ban_time:
+        group_banned = self.last_banned_time.get(key)
+        if group_banned and now - group_banned.get(sender_id, 0) < ban_time:
             return
 
         group_times = self.msg_timestamps.setdefault(key, {})
-        timestamps = group_times.setdefault(sender_id, deque())
+        timestamps = group_times.get(sender_id)
+        if timestamps is None:
+            timestamps = group_times[sender_id] = deque()
         timestamps.append(now)
         count = SPAM_COUNT
         interval_thr = SPAM_INTERVAL
         # 手动按 count 裁剪，保持窗口只保留最近 SPAM_COUNT 条
         while len(timestamps) > count:
             timestamps.popleft()
-        if len(timestamps) >= count:
-            recent = list(timestamps)[-count:]
-            intervals = [recent[i + 1] - recent[i] for i in range(count - 1)]
-            if all(interval < interval_thr for interval in intervals):
+        if len(timestamps) == count:
+            if all(later - earlier < interval_thr for earlier, later in pairwise(timestamps)):
                 # 提前写入禁止标记，防止并发重复禁
-                group_banned[sender_id] = now
+                self.last_banned_time.setdefault(key, {})[sender_id] = now
 
                 try:
                     await event.bot.set_group_ban(

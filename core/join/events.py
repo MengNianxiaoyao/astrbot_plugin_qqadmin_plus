@@ -15,7 +15,6 @@ from ...utils import (
     parse_cq_to_chain,
     resolve_allow_ids,
     safe_int,
-    unwrap_data,
 )
 from .review import JoinReviewer
 from .state import JoinState
@@ -47,8 +46,8 @@ class JoinEvents:
                 name = group.get("group_name", "")
                 if name:
                     return name
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"获取群名失败({account}/{gid}): {exc}")
         return gid
 
     async def _send_admin(self, client: CQHttp, message: str) -> AsyncIterator[str]:
@@ -93,17 +92,16 @@ class JoinEvents:
     async def _on_join_request(self, event: AiocqhttpMessageEvent, raw: dict, gid: str, uid: str, client):
         account = str(event.get_self_id())
         # 进群审核总开关
-        if not await self.db.get(gid, "join_switch", account=account):
+        if not self.db.get_group_snapshot(gid, account=account).get("join_switch"):
             logger.debug(f"进群审核未开启，跳过: gid={gid} uid={uid}")
             return
         comment = raw.get("comment")
         flag = raw.get("flag", "")
         # 登记本次申请，用于多群同时申请判定
-        self.state.register_application(uid, gid, flag, await self._get_group_name(gid, account), account)
+        group_name = await self._get_group_name(gid, account)
+        self.state.register_application(uid, gid, flag, group_name, account)
         try:
-            info = unwrap_data(await client.get_stranger_info(user_id=int(uid))) or {}
-            if not isinstance(info, dict):
-                info = {}
+            info = await client.get_stranger_info(user_id=int(uid)) or {}
         except Exception as e:
             logger.warning(f"获取申请人 {uid} 资料失败，转人工审核: {e}")
             info = {}
@@ -129,25 +127,23 @@ class JoinEvents:
                 # 自动落定后清除跨群申请记录（转人工的保留，继续阻拦其他群申请）
                 self.state.drop_application(uid, gid, account)
                 self.state.drop_pending(lambda k, r: r["flag"] == flag and r.get("account", "") == account)
-                # 命中免通知类型时不发送通知（按结果代号判定，与展示文案解耦；自动批准/驳回均适用）
-                silent = await self.db.get(
-                    gid,
-                    "join_silent_reasons",
-                    ["full", "pending_full", "allow", "white_word", "block", "empty_msg"],
-                    account=account,
-                )
-                silent = set(silent or [])
-                if code in silent:
-                    return
-                approve_msg = f"自动{'批准' if approve else '驳回'}，{reason}"
             except Exception as e:
                 logger.warning(f"set_group_add_request failed: {e}")
                 return
+
+        # 审核和自动处理都可能等待网络，静默规则与通知渠道共用此时的配置。
+        group_config = self.db.get_group_snapshot(gid, account=account)
+        pending_info = None
+        if approve is not None:
+            silent = group_config.get(
+                "join_silent_reasons",
+                ["full", "pending_full", "allow", "white_word", "block", "empty_msg"],
+            )
+            if silent and code in silent:
+                return
+            approve_msg = f"自动{'批准' if approve else '驳回'}，{reason}"
         else:
             approve_msg = reason
-
-        pending_info = None
-        if approve is None:
             pending_info = {
                 "gid": gid,
                 "uid": uid,
@@ -161,7 +157,6 @@ class JoinEvents:
             self.state.track_pending(flag, **pending_info)
 
         # 生成并发送通知
-        group_name = await self._get_group_name(gid, account)
         tip = "批准/驳回" if approve is None else "自动审核"
         notice = f"【进群申请-{tip}】\n群：{group_name}\n昵称：{nickname}\nQQ：{uid}\nflag：{flag}\n等级：{level}"
         # 验证消息首尾的空白/换行只会影响排版，拼入前先清理，避免与分隔 \n 叠出空行
@@ -170,7 +165,6 @@ class JoinEvents:
         if approve_msg:
             notice += f"\n处理结果：{approve_msg}"
 
-        group_config = self.db.get_group_snapshot(gid, account=account)
         if group_config.get("admin_audit", self.cfg.admin_audit):
             async for mid in self._send_admin(client, notice):
                 if pending_info and f"{account}:{flag}" in self.state.pending:
@@ -189,17 +183,13 @@ class JoinEvents:
 
     async def _on_leave(self, event: AiocqhttpMessageEvent, gid: str, uid: str):
         account = str(event.get_self_id())
-        should_block = await self.db.get(gid, "leave_block", False, account=account)
-        should_notify = await self.db.get(gid, "leave_notify", False, account=account)
-        if should_block:
-            allow_ids = await resolve_allow_ids(self.db, self.global_list, gid, account)
-            if uid not in allow_ids:
-                await self.reviewer.add_to_block(gid, uid, account)
-                did_block = True
-            else:
-                did_block = False
-        else:
-            did_block = False
+        group_config = self.db.get_group_snapshot(gid, account=account)
+        should_notify = group_config.get("leave_notify")
+        did_block = group_config.get("leave_block", False) and uid not in resolve_allow_ids(
+            group_config, self.global_list, account
+        )
+        if did_block:
+            await self.reviewer.add_to_block(gid, uid, account)
         if should_notify:
             nickname = await get_nickname(event, uid)
             msg = f"{nickname}({uid}) 主动退群了"
@@ -212,8 +202,9 @@ class JoinEvents:
         # 有人进群（含站外直接审批）：对账清除其待审批登记，待审核计数不再占位
         self.state.drop_pending(lambda k, r: r["gid"] == gid and r["uid"] == uid and r.get("account", "") == account)
         self.state.drop_application(uid, gid, account)
+        group_config = self.db.get_group_snapshot(gid, account=account)
         # 进群欢迎
-        join_welcome = await self.db.get(gid, "join_welcome", account=account)
+        join_welcome = group_config.get("join_welcome")
         if join_welcome:
             nickname = await get_nickname(event, uid)
             template = str(join_welcome)
@@ -237,8 +228,9 @@ class JoinEvents:
                     await event.send(event.plain_result(welcome))
             else:
                 await event.send(event.plain_result(welcome))
+            group_config = self.db.get_group_snapshot(gid, account=account)
         # 进群禁言
-        join_ban_time = await self.db.get(gid, "join_ban_time", 0, account=account)
+        join_ban_time = group_config.get("join_ban_time", 0)
         if join_ban_time > 0:
             try:
                 await client.set_group_ban(
@@ -246,5 +238,5 @@ class JoinEvents:
                     user_id=int(uid),
                     duration=join_ban_time,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"群{gid}新人禁言失败({uid}): {exc}")

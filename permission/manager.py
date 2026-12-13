@@ -40,22 +40,17 @@ class PermissionManager:
         self._perm_cache.clear()
 
     async def get_perm_level(self, event: AiocqhttpMessageEvent, user_id: str | int) -> PermLevel:
-        group_id = event.get_group_id()
-        try:
-            if not str(group_id).isdigit() or not str(user_id).isdigit() or int(group_id) == 0 or int(user_id) == 0:
-                return PermLevel.UNKNOWN
-        except Exception:
+        group_id = str(event.get_group_id())
+        user_id = str(user_id)
+        if not group_id.isdecimal() or not user_id.isdecimal() or not int(group_id) or not int(user_id):
             return PermLevel.UNKNOWN
-        if str(user_id) in self.cfg.admins_id:
+        if user_id in self.cfg.admins_id:
             return PermLevel.SUPERUSER
-        cache_key = (event.get_self_id(), str(group_id), str(user_id))
+        cache_key = (event.get_self_id(), group_id, user_id)
         cached = self._perm_cache.get(cache_key)
         if cached is not None:
             return cached
-        try:
-            info = await get_group_member(event.bot, group_id, user_id, timeout_secs=10, no_cache=True)
-        except Exception:
-            return PermLevel.UNKNOWN
+        info = await get_group_member(event.bot, group_id, user_id, timeout_secs=10, no_cache=True)
         role = info.get("role", "unknown")
         match role:
             case "owner":
@@ -116,13 +111,11 @@ class PermissionManager:
         # 无法据此判断“我动不了谁”；这类操作的最终权限由 OneBot 接口自身校验，
         # 否则只读/消息类命令带目标时会被误判为动不了同级成员。
         # Bot 等级查询失败（UNKNOWN）同理：既然无法比较，就交给接口兜底。
-        target_levels = (
-            []
-            if bot_perm == PermLevel.MEMBER or bot_level == PermLevel.UNKNOWN
-            else list(
-                await asyncio.gather(*(self.get_perm_level(event, user_id=target_id) for target_id in explicit_targets))
+        target_levels = []
+        if explicit_targets and bot_perm != PermLevel.MEMBER and bot_level != PermLevel.UNKNOWN:
+            target_levels = await asyncio.gather(
+                *(self.get_perm_level(event, target_id) for target_id in dict.fromkeys(explicit_targets))
             )
-        )
 
         reason = evaluate_perm(user_level, bot_level, required_level, bot_perm, target_levels)
         if reason is None:
@@ -196,7 +189,7 @@ class PermissionManager:
         )
 
 
-def _service_for(plugin_instance: Any) -> PermissionManager | None:
+def permission_manager_for(plugin_instance: Any) -> PermissionManager | None:
     """从插件实例取应用装配的权限服务；缺失说明装配错误，按拒绝处理。"""
     service = getattr(plugin_instance, "permissions", None)
     return service if isinstance(service, PermissionManager) else None
@@ -276,7 +269,7 @@ def perm_required(
             *args: Any,
             **kwargs: Any,
         ) -> AsyncGenerator[Any, Any]:
-            service = _service_for(plugin_instance)
+            service = permission_manager_for(plugin_instance)
             if service is None:
                 logger.error(f"PermissionManager 未装配（尝试访问权限项：{actual_perm_key}）")
                 yield event.plain_result("内部错误：权限系统未正确加载")

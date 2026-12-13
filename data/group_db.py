@@ -69,6 +69,7 @@ class QQAdminDB:
         self.legacy_db_path = config.db_path
         self.default_cfg: dict = config.default
         self._stores: dict[str, _AccountStore] = {}
+        self.snapshot_token = object()
         # 旧版共享账号 "" 的行：迁移完成前作为读取兜底
         self._shared: dict[str, dict] = {}
         self._initialized = False
@@ -133,19 +134,10 @@ class QQAdminDB:
 
         if not account:
             # 空账号只用于旧待审核记录的回退读取，使用内存库，避免在数据根目录生成 groups.db
-            conn = sqlite3.connect(":memory:", check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute(_GROUPS_SCHEMA)
-            conn.execute(_ACCOUNT_DEFAULT_SCHEMA)
-            conn.execute(_META_SCHEMA)
-            conn.commit()
-            store = _AccountStore(account="", path=Path(":memory:"), conn=conn)
-            self._stores[account] = store
-            self._load_store(store)
-            return store
-
-        path = account_storage_dir(self.data_dir, account) / "groups.db"
-        path.parent.mkdir(parents=True, exist_ok=True)
+            path = Path(":memory:")
+        else:
+            path = account_storage_dir(self.data_dir, account) / "groups.db"
+            path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute(_GROUPS_SCHEMA)
@@ -294,8 +286,7 @@ class QQAdminDB:
                 for gid, data in self._shared.items():
                     if gid in store.cache:
                         continue
-                    store.cache[gid] = copy.deepcopy(data)
-                    self._save_to_db(store, gid, store.cache[gid])
+                    self._save_to_db(store, gid, copy.deepcopy(data))
                     copied += 1
                 store.legacy_open = False
                 store.conn.execute(
@@ -398,7 +389,7 @@ class QQAdminDB:
         async with store.write_lock:
             store.account_default = record
             self._save_account_default(store, record)
-            store.snapshot_cache.clear()
+            self._invalidate_store(store)
 
     async def reset_account_default(self, account: str):
         """删除账号默认模板，重新回退到全局模板。"""
@@ -407,7 +398,7 @@ class QQAdminDB:
             store.account_default = None
             store.conn.execute("DELETE FROM account_default WHERE id = 1")
             store.conn.commit()
-            store.snapshot_cache.clear()
+            self._invalidate_store(store)
 
     async def reconcile_account_defaults(self) -> None:
         """全局模板结构变化后，同步已加载账号模板的字段集合并落库。"""
@@ -417,7 +408,7 @@ class QQAdminDB:
             async with store.write_lock:
                 if self._reconcile_group_data(store.account_default, self.default_cfg):
                     self._save_account_default(store, store.account_default)
-                    store.snapshot_cache.clear()
+                    self._invalidate_store(store)
 
     # ============================== 读写辅助 ==============================
 
@@ -432,7 +423,7 @@ class QQAdminDB:
         )
         store.conn.commit()
         store.cache[str(gid)] = data
-        store.snapshot_cache.pop(str(gid), None)
+        self._invalidate_store(store, str(gid))
 
     def _save_account_default(self, store: _AccountStore, data: dict):
         store.conn.execute(
@@ -510,17 +501,12 @@ class QQAdminDB:
 
     # ============================== 基础：确保配置存在 ==============================
 
-    def _ensure_group_locked(self, gid: str, account: str):
-        """持锁版本：供 set/add 在同一把锁内完成读改写。
-
-        账号行不存在时，以“当前有效配置”（账号行 → 共享行 → 默认模板）为底
-        复制成账号自己的显式记录，之后只改这个账号。
-        """
-        store = self._store(account)
-        gid = str(gid)
-        if gid not in store.cache or self._is_follow_default_data(store.cache.get(gid)):
-            store.cache[gid] = self._build_explicit_group_record(self.get_group_snapshot(gid, account=account))
-            self._save_to_db(store, gid, store.cache[gid])
+    def _record_for_update(self, store: _AccountStore, gid: str) -> dict:
+        """持锁读取，首次修改基于当前有效快照，修改完成后再落库。"""
+        record = store.cache.get(gid)
+        if self._is_follow_default_data(record):
+            return self._build_explicit_group_record(self.get_group_snapshot(gid, account=store.account))
+        return record.copy()
 
     def list_group_ids(self, *, account: str) -> list[str]:
         account = str(account or "")
@@ -554,50 +540,57 @@ class QQAdminDB:
         store.snapshot_cache[gid] = data
         return data
 
+    def _invalidate_store(self, store: _AccountStore, gid: str | None = None) -> None:
+        """同时使治理事件上暂存的快照失效。"""
+        self.snapshot_token = object()
+        if gid is None:
+            store.snapshot_cache.clear()
+        else:
+            store.snapshot_cache.pop(gid, None)
+
     def invalidate_snapshot(self) -> None:
         """全局默认模板变化后清掉全部账号的快照缓存。"""
         for store in self._stores.values():
-            store.snapshot_cache.clear()
+            self._invalidate_store(store)
 
     def invalidate_account_snapshots(self, account: str) -> None:
         """某账号的默认模板变化后，只清该账号的群快照。"""
         store = self._stores.get(str(account))
         if store is not None:
-            store.snapshot_cache.clear()
+            self._invalidate_store(store)
 
     # ============================== API ==============================
 
     async def get(self, gid: str, field: str, default=None, *, account: str):
         """读字段；快照已按默认模板补齐，返回拷贝避免调用方改动缓存。"""
         snapshot = self.get_group_snapshot(gid, account=account)
-        return copy.deepcopy(snapshot[field] if field in snapshot else default)
+        return copy.deepcopy(snapshot.get(field, default))
 
     async def set(self, gid: str, field: str, value, *, account: str):
         """写入字段"""
         store = self._store(account)
         async with store.write_lock:
-            self._ensure_group_locked(gid, account)
-            store.cache[str(gid)][field] = value
-            self._save_to_db(store, str(gid), store.cache[str(gid)])
+            data = self._record_for_update(store, str(gid))
+            data[field] = value
+            self._save_to_db(store, gid, data)
 
     async def replace_group(self, gid: str, data: dict, *, account: str):
         store = self._store(account)
         async with store.write_lock:
-            store.cache[str(gid)] = self._build_explicit_group_record(data)
-            self._save_to_db(store, str(gid), store.cache[str(gid)])
+            self._save_to_db(store, gid, self._build_explicit_group_record(data))
 
     async def add(self, gid: str, field: str, value, *, account: str):
         """列表字段追加（自动创建列表）；读改写在同一把锁内完成"""
         store = self._store(account)
         async with store.write_lock:
-            self._ensure_group_locked(gid, account)
-            data = store.cache[str(gid)]
-            lst = list(data.get(field, []))
-            if value in lst:
+            gid = str(gid)
+            data = self._record_for_update(store, gid)
+            values = data.get(field, [])
+            if value not in values:
+                data[field] = [*values, value]
+            elif not self._is_follow_default_data(store.cache.get(gid)):
                 return
-            lst.append(value)
-            data[field] = lst
-            self._save_to_db(store, str(gid), data)
+            self._save_to_db(store, gid, data)
 
     # ============================== 删除群配置 ==============================
 
@@ -609,7 +602,7 @@ class QQAdminDB:
             store.conn.execute("DELETE FROM groups WHERE group_id = ?", (gid,))
             store.conn.commit()
             store.cache.pop(gid, None)
-            store.snapshot_cache.pop(gid, None)
+            self._invalidate_store(store, gid)
 
     # ============================== 关闭 ==============================
 
@@ -622,11 +615,5 @@ class QQAdminDB:
 
     async def follow_default(self, gid: str, *, account: str):
         """让指定账号下的这个群重新跟随默认配置（删掉该账号的显式记录）。"""
-        store = self._store(account)
-        gid = str(gid)
-        async with store.write_lock:
-            store.conn.execute("DELETE FROM groups WHERE group_id = ?", (gid,))
-            store.conn.commit()
-            store.cache.pop(gid, None)
-            store.snapshot_cache.pop(gid, None)
+        await self.delete_group(gid, account=account)
         logger.info(f"群聊{gid}的群管配置已重新跟随默认值（账号 {account}）")

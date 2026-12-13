@@ -6,7 +6,7 @@
 
 from typing import Any
 
-from ..utils import safe_int, unwrap_data
+from ..utils import safe_int
 
 BOT_ROLE_PRIORITY = {
     "owner": 0,
@@ -20,11 +20,6 @@ def format_error(exc: BaseException) -> str:
     """异常类型 + 信息双保险：str(exc) 为空时回退到 repr，避免日志只剩一个冒号。"""
     message = str(exc).strip() or repr(exc)
     return f"{type(exc).__name__}: {message}"
-
-
-def extract_object(result: Any) -> dict[str, Any]:
-    data = unwrap_data(result)
-    return data if isinstance(data, dict) else {}
 
 
 def normalize_group_summary(raw_group: dict[str, Any]) -> dict[str, Any]:

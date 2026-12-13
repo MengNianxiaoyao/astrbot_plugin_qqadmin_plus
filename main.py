@@ -42,7 +42,7 @@ class QQAdminPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.app = QQAdminApp(context, config, plugin_name=getattr(self, "name", None))
-        # 权限装饰器按插件实例取服务（见 permission.manager._service_for）
+        # 权限装饰器按插件实例取服务（见 permission.manager.permission_manager_for）
         self.permissions = self.app.permissions
 
     async def initialize(self):
@@ -63,8 +63,7 @@ class QQAdminPlugin(Star):
     @perm_required_for
     async def set_group_ban(self, event: AiocqhttpMessageEvent, ban_time=None):
         """禁言 <秒数> @群友"""
-        result = await self.app.normal.set_group_ban(event, ban_time)
-        if result:
+        if result := await self.app.normal.set_group_ban(event, ban_time):
             yield event.plain_result(result)
         event.stop_event()
 
@@ -72,8 +71,7 @@ class QQAdminPlugin(Star):
     @perm_required_for
     async def cancel_group_ban(self, event: AiocqhttpMessageEvent):
         """解禁 @群友"""
-        result = await self.app.normal.set_group_ban(event, ban_time=0)
-        if result:
+        if result := await self.app.normal.set_group_ban(event, ban_time=0):
             yield event.plain_result(result)
         event.stop_event()
 

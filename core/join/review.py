@@ -1,6 +1,5 @@
 import asyncio
 import time
-from functools import partial
 
 from astrbot.api import logger
 
@@ -11,7 +10,6 @@ from ...utils import (
     resolve_allow_ids,
     resolve_block_ids,
     safe_int,
-    unwrap_data,
 )
 from .decision import (
     EFFECT_BLOCK,
@@ -47,31 +45,16 @@ class JoinReviewer:
         """群（现有人数, 上限）。必须实时直查 OneBot 接口，不用群缓存（待审核名额差一两人都不能错）。
         拿不到有效人数时返回 None（调用方按放行处理）。"""
 
-        def _counts(info: dict | None) -> tuple[int, int] | None:
-            info = unwrap_data(info)
-            if not isinstance(info, dict):
-                return None
-            member_count = safe_int(info.get("member_count"), 0)
-            max_count = safe_int(info.get("max_member_count"), 0)
-            if member_count <= 0 or max_count <= 0:
-                return None
-            return member_count, max_count
-
-        # 实时直查 OneBot 接口（带 no_cache，避免实现端缓存）
         if client is None:
             return None
         try:
-            try:
-                info = await client.get_group_info(group_id=int(gid), no_cache=True)
-            except TypeError:
-                # 部分 OneBot 实现不认 no_cache 参数
-                info = await client.get_group_info(group_id=int(gid))
-            if counts := _counts(info):
-                return counts
+            info = await client.get_group_info(group_id=int(gid), no_cache=True) or {}
         except Exception as e:
             logger.debug(f"获取群 {gid} 人数失败，跳过满群检查: {e}")
-
-        return None
+            return None
+        member_count = safe_int(info.get("member_count"), 0)
+        max_count = safe_int(info.get("max_member_count"), 0)
+        return (member_count, max_count) if member_count > 0 and max_count > 0 else None
 
     async def _reconcile_pending_by_membership(self, gid: str, account: str, client, ttl: float) -> int:
         """按成员关系对账：待定者若已在群里（站外批准但事件漏掉），清掉其登记。
@@ -161,42 +144,49 @@ class JoinReviewer:
             await self.db.add(gid, "block_ids", uid, account=account)
 
     async def _load_snapshot(self, gid: str, uid: str, account: str, client=None) -> GroupJoinSnapshot:
-        """一次加载判定所需的全部输入（含条件 IO：开关关闭时不触发网络探测）。"""
-        get_config = partial(self.db.get, account=account)
-        full_reject = await get_config(gid, "join_full_reject", True)
-        single_group = await get_config(gid, "join_single_group", False)
-        other = await self._find_other_group(gid, uid, account, client) if single_group else None
-        earlier = self.state.find_earlier_application(uid, gid, account) if single_group and not other else None
-        max_fail = await get_config(gid, "join_max_time", 3)
-        counts = await self._group_counts(gid, client) if full_reject else None
+        """每个决策阶段共用快照，网络探测返回后再读取后续规则。"""
+        config = self.db.get_group_snapshot(gid, account=account)
+        full_reject = config.get("join_full_reject", True)
+        single_group = config.get("join_single_group", False)
+        other = earlier = None
+        if single_group:
+            other = await self._find_other_group(gid, uid, account, client)
+            earlier = self.state.find_earlier_application(uid, gid, account) if not other else None
+            config = self.db.get_group_snapshot(gid, account=account)
+        max_fail = config.get("join_max_time", 3)
+        counts = None
+        if full_reject and client is not None:
+            counts = await self._group_counts(gid, client)
+            config = self.db.get_group_snapshot(gid, account=account)
         slots_left = counts[1] - counts[0] if counts else None
-        pending_ttl = pending_ttl_secs(await get_config(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS))
+        pending_ttl = pending_ttl_secs(config.get("join_pending_ttl", PENDING_DEFAULT_DAYS))
         pending_count = sum(r["uid"] != uid for _, r in self.state.fresh_entries(gid, account, ttl=pending_ttl))
-        if full_reject and slots_left is not None and pending_count + 1 > slots_left and client is not None:
+        if slots_left is not None and pending_count + 1 > slots_left:
             # 真要超限驳回前先对账：把已在群里的待定者清掉重算，避免站外批准漏事件导致误拦。
             # 平时不触发，本次申请零额外开销。
             await self._reconcile_pending_by_membership(gid, account, client, pending_ttl)
+            config = self.db.get_group_snapshot(gid, account=account)
             pending_count = sum(r["uid"] != uid for _, r in self.state.fresh_entries(gid, account, ttl=pending_ttl))
         return GroupJoinSnapshot(
             join_full_reject=full_reject,
-            join_full_msg=await get_config(gid, "join_full_msg", "群人数已满"),
+            join_full_msg=config.get("join_full_msg", "群人数已满"),
             is_full=counts is not None and counts[0] >= counts[1],
-            join_pending_msg=await get_config(gid, "join_pending_msg", "待审核人数已超过剩余名额"),
-            slots_left=counts[1] - counts[0] if counts else None,
+            join_pending_msg=config.get("join_pending_msg", "待审核人数已超过剩余名额"),
+            slots_left=slots_left,
             pending_count=pending_count,
             join_single_group=single_group,
             other_group=other,
             earlier_group=earlier,
-            allow_ids=await resolve_allow_ids(self.db, self.global_list, gid, account),
-            block_ids=await resolve_block_ids(self.db, self.global_list, gid, account),
-            join_min_level=await get_config(gid, "join_min_level", 8),
-            join_no_match_msg=await get_config(gid, "join_no_match_msg", False),
-            join_reject_words=await get_config(gid, "join_reject_words", []),
-            reject_word_block=await get_config(gid, "reject_word_block", False),
-            join_accept_words=await get_config(gid, "join_accept_words", []),
+            allow_ids=resolve_allow_ids(config, self.global_list, account),
+            block_ids=resolve_block_ids(config, self.global_list, account),
+            join_min_level=config.get("join_min_level", 8),
+            join_no_match_msg=config.get("join_no_match_msg", False),
+            join_reject_words=config.get("join_reject_words", []),
+            reject_word_block=config.get("reject_word_block", False),
+            join_accept_words=config.get("join_accept_words", []),
             join_max_time=max_fail,
             fail_count=self.state.fail_count(f"{account}_{gid}_{uid}") if max_fail > 0 else 0,
-            join_no_match_reject=await get_config(gid, "join_no_match_reject"),
+            join_no_match_reject=config.get("join_no_match_reject"),
         )
 
     async def should_approve(

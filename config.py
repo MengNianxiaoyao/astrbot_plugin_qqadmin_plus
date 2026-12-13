@@ -44,19 +44,12 @@ class ConfigNode:
     """
 
     _SCHEMA_CACHE: dict[type, dict[str, type]] = {}
-    _FIELDS_CACHE: dict[type, set[str]] = {}
 
     @classmethod
     def _schema(cls) -> dict[str, type]:
         if cls not in cls._SCHEMA_CACHE:
-            cls._SCHEMA_CACHE[cls] = get_type_hints(cls)
+            cls._SCHEMA_CACHE[cls] = {k: tp for k, tp in get_type_hints(cls).items() if not k.startswith("_")}
         return cls._SCHEMA_CACHE[cls]
-
-    @classmethod
-    def _fields(cls) -> set[str]:
-        if cls not in cls._FIELDS_CACHE:
-            cls._FIELDS_CACHE[cls] = {k for k in cls._schema() if not k.startswith("_")}
-        return cls._FIELDS_CACHE[cls]
 
     @staticmethod
     def _is_optional(tp: type) -> bool:
@@ -68,41 +61,29 @@ class ConfigNode:
         object.__setattr__(self, "_data", data)
         object.__setattr__(self, "_children", {})
         for key, tp in self._schema().items():
-            if key.startswith("_"):
-                continue
-            if key in data:
-                continue
-            if hasattr(self.__class__, key):
-                continue
-            if self._is_optional(tp):
+            if key in data or hasattr(self.__class__, key) or self._is_optional(tp):
                 continue
             logger.warning(f"[config:{self.__class__.__name__}] 缺少字段: {key}")
 
     def __getattr__(self, key: str) -> Any:
-        if key in self._fields():
-            value = self._data.get(key)
-            tp = self._schema().get(key)
-
-            if isinstance(tp, type) and issubclass(tp, ConfigNode):
-                children: dict[str, ConfigNode] = self.__dict__["_children"]
-                if key not in children:
-                    if not isinstance(value, MutableMapping):
-                        raise TypeError(
-                            f"[config:{self.__class__.__name__}] 字段 {key} 期望 dict，实际是 {type(value).__name__}"
-                        )
-                    children[key] = tp(value)
-                return children[key]
-
+        tp = self._schema().get(key)
+        if tp is None:
+            raise AttributeError(key)
+        value = self._data.get(key)
+        if not isinstance(tp, type) or not issubclass(tp, ConfigNode):
             return value
-
-        if key in self.__dict__:
-            return self.__dict__[key]
-
-        raise AttributeError(key)
+        if key not in self._children:
+            if not isinstance(value, MutableMapping):
+                raise TypeError(
+                    f"[config:{self.__class__.__name__}] 字段 {key} 期望 dict，实际是 {type(value).__name__}"
+                )
+            self._children[key] = tp(value)
+        return self._children[key]
 
     def __setattr__(self, key: str, value: Any) -> None:
-        if key in self._fields():
+        if key in self._schema():
             self._data[key] = value
+            self._children.pop(key, None)
             return
         object.__setattr__(self, key, value)
 
@@ -165,13 +146,6 @@ class PluginConfig(ConfigNode):
         """过滤并规范化数字 ID"""
         return normalize_and_dedupe_strings(str(i) for i in ids if str(i).isdigit())
 
-    def get_ban_time(self, seconds=None) -> int:
-        """获取禁言时间"""
-        if seconds is None or not isinstance(seconds, int):
-            return random.randint(self.min_ban_time, self.max_ban_time)
-        else:
-            return min(max(seconds, 0), 2592000)
-
     @staticmethod
     def _parse_ban_time_range(random_ban_time: str) -> tuple[int, int]:
         """解析 "min~max" 范围，格式非法时抛出 ValueError。"""
@@ -191,13 +165,11 @@ class PluginConfig(ConfigNode):
             return 30, 300
 
     def get_ban_time_with_range(self, random_ban_time: str | None, seconds: int | None = None) -> int:
-        if not random_ban_time:
-            return self.get_ban_time(seconds)
-
-        min_ban_time, max_ban_time = self._resolve_ban_time_range(random_ban_time)
-        if seconds is None or not isinstance(seconds, int):
-            return random.randint(min_ban_time, max_ban_time)
-        return min(max(seconds, 0), 2592000)
+        if isinstance(seconds, int):
+            return min(max(seconds, 0), 2592000)
+        if random_ban_time:
+            return random.randint(*self._resolve_ban_time_range(random_ban_time))
+        return random.randint(self.min_ban_time, self.max_ban_time)
 
     def _load_schema(self) -> dict[str, Any]:
         """读取插件 _conf_schema.json（字段集合的唯一来源）。"""
@@ -250,5 +222,5 @@ class PluginConfig(ConfigNode):
             except Exception as e:
                 logger.error(f"[config:{self.__class__.__name__}] random_ban_time 修复写回失败: {e}")
 
-        self.min_ban_time = max(min_ban_time, 1)
-        self.max_ban_time = min(max(max_ban_time, self.min_ban_time), 2592000)
+        self.min_ban_time = min_ban_time
+        self.max_ban_time = max_ban_time

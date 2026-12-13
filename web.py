@@ -180,21 +180,13 @@ class QQAdminWebController:
         self._handlers.clear()
 
     @staticmethod
-    def _jsonify(payload: dict[str, Any]):
-        return json_response(payload)
-
-    @staticmethod
-    def _fail(message: str, status_code: int):
-        return error_response(message, status_code=status_code)
+    def _success(**payload: Any):
+        return json_response({"ok": True, **payload})
 
     @staticmethod
     async def _json_body() -> dict[str, Any]:
         payload = await web_request.json(default={})
         return payload if isinstance(payload, dict) else {}
-
-    @staticmethod
-    def _query() -> Mapping[str, Any]:
-        return web_request.query
 
     @staticmethod
     def _parse_flag(payload: Any, key: str, default: bool) -> bool:
@@ -211,120 +203,114 @@ class QQAdminWebController:
             try:
                 return await handler()
             except ValueError as exc:
-                return self._fail(str(exc), 400)
+                return error_response(str(exc), status_code=400)
             except Exception:
                 logger.exception("QQAdmin page request failed")
-                return self._fail("服务器内部错误，请查看插件日志", 500)
+                return error_response("服务器内部错误，请查看插件日志", status_code=500)
 
         wrapped.__name__ = handler.__name__
         return wrapped
 
     async def page_ping(self):
-        return self._jsonify({"ok": True, "message": "pong"})
+        return self._success(message="pong")
 
     async def page_bootstrap(self):
-        account = self._account(self._query())
+        account = self._account(web_request.query)
         data = await self.service.get_bootstrap_payload(account)
-        return self._jsonify({"ok": True, "data": data})
+        return self._success(data=data)
 
     async def page_refresh_groups(self):
         payload = await self._json_body()
         with_details = self._parse_flag(payload, "details", True)
         data = await self.service.list_groups_with_status(self._account(payload), force=True, with_details=with_details)
-        return self._jsonify({"ok": True, "data": data})
+        return self._success(data=data)
 
     async def page_calibrate_groups(self):
         payload = await self._json_body()
         data = await self.service.calibrate_groups(self._account(payload))
-        return self._jsonify({"ok": True, "data": data})
+        return self._success(data=data)
 
     async def page_refresh_group_roles(self):
         payload = await self._json_body()
         force = self._parse_flag(payload, "force", False)
         prune = self._parse_flag(payload, "prune", True)
         data = await self.service.list_groups_with_bot_roles(self._account(payload), force, prune)
-        return self._jsonify({"ok": True, "data": data})
+        return self._success(data=data)
 
     async def page_get_group(self):
-        query = self._query()
+        query = web_request.query
         group_id = str(query.get("group_id", ""))
         force = self._parse_flag(query, "force", False)
-        return self._jsonify(
-            {
-                "ok": True,
-                "data": await self.service.get_group_config(self._account(query), group_id, force=force),
-            }
-        )
+        data = await self.service.get_group_config(self._account(query), group_id, force=force)
+        return self._success(data=data)
 
     async def page_update_group(self):
         payload = await self._json_body()
         group_id = payload.get("group_id")
         config = payload.get("config")
         result = await self.service.update_group_config(self._account(payload), group_id, config)
-        return self._jsonify({"ok": True, "message": "Group config saved", "data": result})
+        return self._success(message="Group config saved", data=result)
 
     async def page_reset_group(self):
         payload = await self._json_body()
         group_id = payload.get("group_id")
         result = await self.service.reset_group_config(self._account(payload), group_id)
-        return self._jsonify({"ok": True, "message": "Group config reset", "data": result})
+        return self._success(message="Group config reset", data=result)
 
     async def page_get_global_lists(self):
-        data = await self.service.get_global_lists(self._account(self._query()))
-        return self._jsonify({"ok": True, "data": data})
+        data = await self.service.get_global_lists(self._account(web_request.query))
+        return self._success(data=data)
 
     async def page_update_global_list(self):
         payload = await self._json_body()
         list_type = payload.get("type", "")
         items = payload.get("items", [])
         result = await self.service.update_global_list(list_type, items, self._account(payload))
-        return self._jsonify(
-            {"ok": True, "message": f"全局{'白名单' if list_type == 'allow' else '黑名单'}已更新", "data": result}
-        )
+        return self._success(message=f"全局{'白名单' if list_type == 'allow' else '黑名单'}已更新", data=result)
 
     async def page_get_global_ban_words(self):
-        data = await self.service.get_global_ban_words(self._account(self._query()))
-        return self._jsonify({"ok": True, "data": data})
+        data = await self.service.get_global_ban_words(self._account(web_request.query))
+        return self._success(data=data)
 
     async def page_update_global_ban_words(self):
         payload = await self._json_body()
         words = await self.service.update_global_ban_words(payload.get("words", []), self._account(payload))
-        return self._jsonify({"ok": True, "message": "全局禁词已更新", "data": words})
+        return self._success(message="全局禁词已更新", data=words)
 
     async def page_import_builtin_ban_words(self):
         payload = await self._json_body()
         words = await self.service.import_builtin_ban_words(payload.get("words", []), self._account(payload))
-        return self._jsonify({"ok": True, "message": "内置禁词已导入", "data": words})
+        return self._success(message="内置禁词已导入", data=words)
 
     async def page_restore_builtin_ban_words(self):
         payload = await self._json_body()
         words = await self.service.restore_builtin_ban_words(self._account(payload))
-        return self._jsonify({"ok": True, "message": "已恢复内置禁词", "data": words})
+        return self._success(message="已恢复内置禁词", data=words)
 
     async def page_get_pending(self):
-        query = self._query()
+        query = web_request.query
         gid = str(query.get("group_id", "") or "").strip() or None
         account = self._account(query) or None
         data = await self.service.list_pending_approvals(gid, account)
-        return self._jsonify({"ok": True, "data": data})
+        return self._success(data=data)
 
     async def page_drop_pending_entry(self):
         payload = await self._json_body()
         count = await self.service.drop_pending_entry(str(payload.get("key", "")))
-        return self._jsonify({"ok": True, "message": f"已清除 {count} 条待审核", "data": {"cleared": count}})
+        return self._success(message=f"已清除 {count} 条待审核", data={"cleared": count})
 
     async def page_drop_pending_stale(self):
         count = await self.service.drop_pending_stale()
-        return self._jsonify({"ok": True, "message": f"已清除 {count} 条过期待审核", "data": {"cleared": count}})
+        return self._success(message=f"已清除 {count} 条过期待审核", data={"cleared": count})
 
     async def page_approve_pending(self):
         payload = await self._json_body()
         message = await self.service.settle_pending(str(payload.get("key", "")), True)
-        return self._jsonify({"ok": True, "message": message})
+        return self._success(message=message)
 
     async def page_reject_pending(self):
         payload = await self._json_body()
         message = await self.service.settle_pending(
             str(payload.get("key", "")), False, str(payload.get("reason", "") or "")
         )
-        return self._jsonify({"ok": True, "message": message})
+        return self._success(message=message)
