@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+
 from aiocqhttp import CQHttp, MessageSegment
 from astrbot.api import logger
 from astrbot.api.message_components import Plain
@@ -49,18 +51,16 @@ class JoinEvents:
                 pass
         return gid
 
-    async def _send_admin(self, client: CQHttp, message: str) -> list[str]:
-        """向bot管理员私聊发送消息，返回已发送消息的消息ID列表。"""
-        sent_ids: list[str] = []
+    async def _send_admin(self, client: CQHttp, message: str) -> AsyncIterator[str]:
+        """向bot管理员私聊发送消息，逐条返回消息ID以便立即登记。"""
         for admin_id in self.cfg.admins_id:
             try:
                 result = await client.send_private_msg(user_id=int(admin_id), message=MessageSegment.text(message))
                 mid = extract_message_id(result)
                 if mid:
-                    sent_ids.append(mid)
+                    yield mid
             except Exception as e:
                 logger.error(f"无法发送消息给bot管理员：{e}")
-        return sent_ids
 
     async def event_monitoring(self, event: AiocqhttpMessageEvent):
         """监听进群/退群事件：按事件类型派发到三个命名分支。"""
@@ -115,7 +115,7 @@ class JoinEvents:
         logger.debug(f"进群判定: gid={gid} uid={uid} approve={approve} code={code} reason={reason}")
         # 清理缓存
         if approve is True:
-            self.state.clear_fail(f"{gid}_{uid}")
+            self.state.clear_fail(f"{account}_{gid}_{uid}")
 
         # 自动审核
         if approve is not None:
@@ -127,7 +127,8 @@ class JoinEvents:
                     reason="" if approve else reason,
                 )
                 # 自动落定后清除跨群申请记录（转人工的保留，继续阻拦其他群申请）
-                self.state.drop_application(uid, gid)
+                self.state.drop_application(uid, gid, account)
+                self.state.drop_pending(lambda k, r: r["flag"] == flag and r.get("account", "") == account)
                 # 命中免通知类型时不发送通知（按结果代号判定，与展示文案解耦；自动批准/驳回均适用）
                 silent = await self.db.get(
                     gid,
@@ -145,6 +146,20 @@ class JoinEvents:
         else:
             approve_msg = reason
 
+        pending_info = None
+        if approve is None:
+            pending_info = {
+                "gid": gid,
+                "uid": uid,
+                "nickname": nickname,
+                "flag": flag,
+                "platform_id": event.get_platform_id(),
+                "comment": comment if isinstance(comment, str) else None,
+                "account": account,
+            }
+            # 先登记申请；通知阻塞或失败时，面板与引用文本中的 flag 仍可审批。
+            self.state.track_pending(flag, **pending_info)
+
         # 生成并发送通知
         group_name = await self._get_group_name(gid, account)
         tip = "批准/驳回" if approve is None else "自动审核"
@@ -156,34 +171,21 @@ class JoinEvents:
             notice += f"\n处理结果：{approve_msg}"
 
         group_config = self.db.get_group_snapshot(gid, account=account)
-        sent_ids: list[str] = []
         if group_config.get("admin_audit", self.cfg.admin_audit):
-            sent_ids = await self._send_admin(client, notice)
+            async for mid in self._send_admin(client, notice):
+                if pending_info and f"{account}:{flag}" in self.state.pending:
+                    self.state.track_pending(mid, **pending_info)
         else:
             # event.send() 固定返回 None，拿不到 message_id；这里直接调 OneBot 接口取回执。
             try:
                 result = await client.send_group_msg(group_id=int(gid), message=MessageSegment.text(notice))
                 mid = extract_message_id(result)
-                if mid:
-                    sent_ids.append(mid)
+                # 只补充仍待审批的申请，避免慢回执复活已处理记录。
+                if mid and pending_info and f"{account}:{flag}" in self.state.pending:
+                    self.state.track_pending(mid, **pending_info)
             except Exception as e:
                 logger.warning(f"发送进群审核通知失败，尝试事件通道: {e}")
                 await event.send(event.plain_result(notice))
-        for mid in sent_ids:
-            try:
-                platform_id = event.get_platform_id()
-            except Exception:
-                platform_id = None
-            self.state.track_pending(
-                mid,
-                gid,
-                uid,
-                nickname,
-                flag,
-                platform_id,
-                comment if isinstance(comment, str) else None,
-                account=account,
-            )
 
     async def _on_leave(self, event: AiocqhttpMessageEvent, gid: str, uid: str):
         account = str(event.get_self_id())
@@ -208,7 +210,8 @@ class JoinEvents:
     async def _on_increase(self, event: AiocqhttpMessageEvent, gid: str, uid: str, client):
         account = str(event.get_self_id())
         # 有人进群（含站外直接审批）：对账清除其待审批登记，待审核计数不再占位
-        self.state.drop_pending(lambda k, r: r.get("gid") == gid and r.get("uid") == uid)
+        self.state.drop_pending(lambda k, r: r["gid"] == gid and r["uid"] == uid and r.get("account", "") == account)
+        self.state.drop_application(uid, gid, account)
         # 进群欢迎
         join_welcome = await self.db.get(gid, "join_welcome", account=account)
         if join_welcome:

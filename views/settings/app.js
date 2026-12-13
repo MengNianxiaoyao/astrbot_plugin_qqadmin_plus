@@ -26,6 +26,7 @@ let detachContextHandler = null;
 let themeController = null;
 let groupRoleSyncToken = 0;
 let accountSwitchToken = 0;
+let accountSwitching = false;
 let formDirty = false;
 
 const els = {
@@ -82,6 +83,20 @@ let globalListKeyword = "";
 let globalListData = { allow: [], block: [] };
 let globalBanWordsData = { global: [], builtin: [] };
 let pendingData = [];
+const globalLoading = { list: true, banWords: true, pending: true };
+
+function setGlobalLoading(section, loading) {
+  globalLoading[section] = loading;
+  const panels = {
+    list: [els.globalListContent, els.globalListSideActions],
+    banWords: [els.globalBanWordsPanel, els.globalBanWordsSideActions],
+    pending: [els.pendingPanel],
+  }[section];
+  panels.forEach((panel) => { panel.inert = loading; });
+  if (section === "pending") {
+    els.clearStalePendingBtn.disabled = loading;
+  }
+}
 
 function updateThemeButton() {
   if (els.toggleThemeBtn && themeController) {
@@ -173,7 +188,7 @@ function renderAccountSelect() {
     }
     return;
   }
-  els.accountSelect.disabled = false;
+  els.accountSelect.disabled = accountSwitching;
   for (const item of accounts) {
     const option = document.createElement("option");
     option.value = item.bot_id;
@@ -198,7 +213,16 @@ async function switchAccount(botId) {
   if (!target || target === currentAccount) {
     return;
   }
+  if (accountSwitching) {
+    return;
+  }
+  accountSwitching = true;
+  els.accountSelect.disabled = true;
+  const panels = document.querySelectorAll(".workspace-grid, .sidebar-foot, .view-tabs, #globalSidePanel, #groupListPanel");
+  panels.forEach((panel) => { panel.inert = true; });
   if (!(await flushDirtyGroup())) {
+    accountSwitching = false;
+    panels.forEach((panel) => { panel.inert = false; });
     renderAccountSelect();
     return;
   }
@@ -209,10 +233,28 @@ async function switchAccount(botId) {
     groups: allGroups,
     accounts,
     groupListError,
+    globalListData,
+    globalBanWordsData,
+    pendingData,
+    globalLoading: { ...globalLoading },
   };
   const requestToken = ++accountSwitchToken;
   currentAccount = target;
   currentGroup = null;
+  globalListData = { allow: [], block: [] };
+  globalBanWordsData = { global: [], builtin: [] };
+  pendingData = [];
+  for (const section of Object.keys(globalLoading)) {
+    setGlobalLoading(section, true);
+  }
+  for (const container of [els.globalListDisplay, els.globalBanWordsDisplay, els.builtinBanWordsDisplay, els.pendingDisplay]) {
+    container.innerHTML = "";
+  }
+  globalListKeyword = "";
+  els.globalListSearchInput.value = "";
+  clearBatchInput(els.globalListBatchInput);
+  clearBatchInput(els.globalBanWordsBatchInput);
+  els.builtinBanWordsVersion.textContent = "";
   try {
     if (!(await loadBootstrapData(requestToken))) {
       return;
@@ -243,9 +285,28 @@ async function switchAccount(botId) {
     allGroups = previous.groups;
     accounts = previous.accounts;
     groupListError = previous.groupListError;
+    globalListData = previous.globalListData;
+    globalBanWordsData = previous.globalBanWordsData;
+    pendingData = previous.pendingData;
+    for (const [section, loading] of Object.entries(previous.globalLoading)) {
+      setGlobalLoading(section, loading);
+    }
+    renderGlobalList();
+    renderGlobalBanWords();
+    renderPendingApprovals();
     renderAccountSelect();
     filterAndRenderGroups();
+    if (previous.group) {
+      renderGroupForm(previous.group);
+    }
+    if (currentView === "global") {
+      switchView("global");
+    }
     showToast(error.message, "error");
+  } finally {
+    accountSwitching = false;
+    panels.forEach((panel) => { panel.inert = false; });
+    renderAccountSelect();
   }
 }
 
@@ -343,9 +404,9 @@ function renderGroupForm(groupPayload) {
   updateActiveGroupCard();
 }
 
-async function loadBootstrapData(requestToken = null) {
+async function loadBootstrapData(requestToken = accountSwitchToken) {
   const data = await api.safeGet("settings/bootstrap");
-  if (requestToken !== null && requestToken !== accountSwitchToken) {
+  if (requestToken !== accountSwitchToken) {
     return false;
   }
   bootstrapData = data;
@@ -404,7 +465,7 @@ async function calibrateGroups() {
   return failed;
 }
 
-async function loadGroupConfig(groupId, force = false, requestToken = null) {
+async function loadGroupConfig(groupId, force = false, requestToken = accountSwitchToken) {
   const target = String(groupId || currentGroup?.group_id || DEFAULT_GROUP_ID).trim();
   if (!target) {
     showToast("先从左侧选择一个群", "error");
@@ -415,7 +476,7 @@ async function loadGroupConfig(groupId, force = false, requestToken = null) {
     group_id: target,
     force: force ? "1" : "0",
   });
-  if (requestToken !== null && requestToken !== accountSwitchToken) {
+  if (requestToken !== accountSwitchToken) {
     return;
   }
   renderGroupForm(data);
@@ -465,6 +526,8 @@ async function persistGroupConfig(groupId, options = {}) {
   });
   if (rerenderCurrent) {
     renderGroupForm(data);
+  } else {
+    currentGroup = data;
   }
   formDirty = false;
   if (refreshList) {
@@ -615,16 +678,19 @@ function formatPendingTime(ts) {
   return new Date(millis).toLocaleString();
 }
 
-async function loadPendingApprovals(requestToken = null) {
+async function loadPendingApprovals(requestToken = accountSwitchToken) {
+  setGlobalLoading("pending", true);
   try {
     const data = await api.safeGet("settings/pending");
-    if (requestToken !== null && requestToken !== accountSwitchToken) {
+    if (requestToken !== accountSwitchToken) {
       return null;
     }
     pendingData = data;
     renderPendingApprovals();
+    setGlobalLoading("pending", false);
     return pendingData;
   } catch (error) {
+    if (accountSwitching && requestToken === accountSwitchToken) throw error;
     showToast(error.message, "error");
     return null;
   }
@@ -641,6 +707,8 @@ function pendingActionButton(action, key, text, className) {
 }
 
 function renderPendingApprovals() {
+  const account = currentAccount;
+  const requestToken = accountSwitchToken;
   const container = els.pendingDisplay;
   container.innerHTML = "";
 
@@ -716,7 +784,7 @@ function renderPendingApprovals() {
   // 事件委托：整表共用一个监听器，避免逐行绑定
   list.addEventListener("click", (e) => {
     const btn = e.target instanceof Element ? e.target.closest("[data-pending-action]") : null;
-    if (!btn || btn.disabled) {
+    if (!btn || btn.disabled || account !== currentAccount || requestToken !== accountSwitchToken || globalLoading.pending) {
       return;
     }
     const { pendingKey, pendingAction } = btn.dataset;
@@ -731,6 +799,7 @@ function renderPendingApprovals() {
 }
 
 async function settlePendingApproval(key, approve, btn) {
+  if (accountSwitching || globalLoading.pending) return;
   const action = approve ? "批准" : "驳回";
   try {
     if (btn) {
@@ -748,6 +817,7 @@ async function settlePendingApproval(key, approve, btn) {
 }
 
 async function dropPendingEntry(key) {
+  if (accountSwitching || globalLoading.pending) return;
   try {
     const result = await api.safePost("settings/pending/drop", { key });
     showToast(`已清除 ${result.cleared ?? 0} 条`);
@@ -758,6 +828,7 @@ async function dropPendingEntry(key) {
 }
 
 async function clearStalePending() {
+  if (accountSwitching || globalLoading.pending) return;
   try {
     const result = await api.safePost("settings/pending/drop-stale", {});
     showToast(`已清除 ${result.cleared ?? 0} 条过期`);
@@ -767,20 +838,26 @@ async function clearStalePending() {
   }
 }
 
-async function loadGlobalBanWords(requestToken = null) {
+async function loadGlobalBanWords(requestToken = accountSwitchToken) {
+  setGlobalLoading("banWords", true);
   try {
     const data = await api.safeGet("settings/global-ban-words");
-    if (requestToken !== null && requestToken !== accountSwitchToken) {
+    if (requestToken !== accountSwitchToken) {
       return;
     }
     globalBanWordsData = data;
     renderGlobalBanWords();
+    setGlobalLoading("banWords", false);
   } catch (error) {
+    if (accountSwitching && requestToken === accountSwitchToken) throw error;
     showToast(error.message, "error");
   }
 }
 
 function renderItemList({ container, items, emptyText, checkClass = "", actionLabel, onAction, countText = "" }) {
+  const account = currentAccount;
+  const requestToken = accountSwitchToken;
+  const listType = currentGlobalType;
   container.innerHTML = "";
 
   const count = document.createElement("div");
@@ -845,7 +922,7 @@ function renderItemList({ container, items, emptyText, checkClass = "", actionLa
   // 事件委托：整表共用一个监听器，避免逐行绑定
   list.addEventListener("click", (e) => {
     const btn = e.target instanceof Element ? e.target.closest("[data-action-index]") : null;
-    if (!btn) {
+    if (!btn || btn.disabled || account !== currentAccount || requestToken !== accountSwitchToken || listType !== currentGlobalType) {
       return;
     }
     const index = Number(btn.dataset.actionIndex);
@@ -887,6 +964,7 @@ function clearBatchInput(input) {
 }
 
 async function saveGlobalBanWords(words, message) {
+  if (accountSwitching || globalLoading.banWords) return;
   globalBanWordsData.global = await api.safePost("settings/global-ban-words", { words });
   clearBatchInput(els.globalBanWordsBatchInput);
   await loadGlobalBanWords();
@@ -933,6 +1011,7 @@ async function removeSelectedGlobalBanWords() {
 }
 
 async function importBuiltinBanWord(word) {
+  if (accountSwitching || globalLoading.banWords) return;
   try {
     globalBanWordsData.global = await api.safePost("settings/global-ban-words/import", { words: [word] });
     await loadGlobalBanWords();
@@ -943,6 +1022,7 @@ async function importBuiltinBanWord(word) {
 }
 
 async function importSelectedBanWords() {
+  if (accountSwitching || globalLoading.banWords) return;
   const words = getCheckedValues(els.builtinBanWordsDisplay, "builtin-ban-word-check", "请先选择内置禁词");
   if (!words) {
     return;
@@ -971,6 +1051,7 @@ async function overwriteGlobalBanWords() {
 }
 
 async function restoreBuiltinBanWords() {
+  if (accountSwitching || globalLoading.banWords) return;
   if (!(await showConfirm("确定以当前内置禁词覆盖全局禁词吗？"))) return;
   try {
     globalBanWordsData.global = await api.safePost("settings/global-ban-words/restore", {});
@@ -981,21 +1062,25 @@ async function restoreBuiltinBanWords() {
   }
 }
 
-async function loadGlobalLists(requestToken = null) {
+async function loadGlobalLists(requestToken = accountSwitchToken) {
+  setGlobalLoading("list", true);
   try {
     const data = await api.safeGet("settings/global-list");
-    if (requestToken !== null && requestToken !== accountSwitchToken) {
+    if (requestToken !== accountSwitchToken) {
       return;
     }
     globalListData = data;
     renderGlobalList();
+    setGlobalLoading("list", false);
   } catch (error) {
+    if (accountSwitching && requestToken === accountSwitchToken) throw error;
     showToast(error.message, "error");
   }
 }
 
 function renderGlobalList() {
-  const all = globalListData[currentGlobalType] || [];
+  const listType = currentGlobalType;
+  const all = globalListData[listType] || [];
   const keyword = globalListKeyword.trim();
   const shown = all
     .map((uid, index) => ({ uid, index }))
@@ -1008,13 +1093,14 @@ function renderGlobalList() {
     checkClass: "global-list-check",
     actionLabel: "删除",
     onAction: async (uid, shownIndex) => {
+      if (accountSwitching || globalLoading.list) return;
       const ok = await showConfirm(`确定删除 ${uid} 吗？`);
       if (!ok) return;
       const next = all.filter((_, i) => i !== shown[shownIndex].index);
       try {
-        const saved = await api.safePost("settings/global-list", { type: currentGlobalType, items: next });
-        globalListData[currentGlobalType] = Array.isArray(saved) ? saved : next;
-        renderGlobalList();
+        const saved = await api.safePost("settings/global-list", { type: listType, items: next });
+        globalListData[listType] = Array.isArray(saved) ? saved : next;
+        if (currentGlobalType === listType) renderGlobalList();
         showToast("已删除");
       } catch (error) {
         showToast(error.message, "error");
@@ -1024,6 +1110,8 @@ function renderGlobalList() {
 }
 
 async function removeSelectedGlobalList() {
+  if (accountSwitching || globalLoading.list) return;
+  const listType = currentGlobalType;
   const values = getCheckedValues(els.globalListDisplay, "global-list-check", "请先选择要删除的QQ号");
   if (!values) {
     return;
@@ -1033,11 +1121,11 @@ async function removeSelectedGlobalList() {
     return;
   }
   const del = new Set(values);
-  const next = (globalListData[currentGlobalType] || []).filter((uid) => !del.has(uid));
+  const next = (globalListData[listType] || []).filter((uid) => !del.has(uid));
   try {
-    const saved = await api.safePost("settings/global-list", { type: currentGlobalType, items: next });
-    globalListData[currentGlobalType] = Array.isArray(saved) ? saved : next;
-    renderGlobalList();
+    const saved = await api.safePost("settings/global-list", { type: listType, items: next });
+    globalListData[listType] = Array.isArray(saved) ? saved : next;
+    if (currentGlobalType === listType) renderGlobalList();
     showToast(`已删除 ${values.length} 个`);
   } catch (error) {
     showToast(error.message, "error");
@@ -1045,6 +1133,9 @@ async function removeSelectedGlobalList() {
 }
 
 function showConfirm(message) {
+  const account = currentAccount;
+  const requestToken = accountSwitchToken;
+  const listType = currentGlobalType;
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "confirm-overlay";
@@ -1078,7 +1169,7 @@ function showConfirm(message) {
     confirmBtn.textContent = "确定";
     confirmBtn.addEventListener("click", () => {
       overlay.remove();
-      resolve(true);
+      resolve(account === currentAccount && requestToken === accountSwitchToken && listType === currentGlobalType);
     });
 
     actions.appendChild(cancelBtn);
@@ -1091,30 +1182,36 @@ function showConfirm(message) {
 }
 
 async function overwriteGlobalList() {
+  if (accountSwitching || globalLoading.list) return;
+  const listType = currentGlobalType;
   const items = getBatchItems(els.globalListBatchInput);
-  const ok = await showConfirm(`确定覆写全局${currentGlobalType === "allow" ? "白名单" : "黑名单"}吗？`);
+  const ok = await showConfirm(`确定覆写全局${listType === "allow" ? "白名单" : "黑名单"}吗？`);
   if (!ok) return;
   try {
     const saved = await api.safePost("settings/global-list", {
-      type: currentGlobalType,
+      type: listType,
       items,
     });
-    globalListData[currentGlobalType] = Array.isArray(saved) ? saved : items;
-    clearBatchInput(els.globalListBatchInput);
-    renderGlobalList();
-    showToast(`全局${currentGlobalType === "allow" ? "白名单" : "黑名单"}已覆写`);
+    globalListData[listType] = Array.isArray(saved) ? saved : items;
+    if (currentGlobalType === listType) {
+      clearBatchInput(els.globalListBatchInput);
+      renderGlobalList();
+    }
+    showToast(`全局${listType === "allow" ? "白名单" : "黑名单"}已覆写`);
   } catch (error) {
     showToast(error.message, "error");
   }
 }
 
 async function appendGlobalList() {
+  if (accountSwitching || globalLoading.list) return;
+  const listType = currentGlobalType;
   const batchItems = getBatchItems(els.globalListBatchInput);
   if (!batchItems.length) {
     showToast("输入框为空", "error");
     return;
   }
-  const existingItems = globalListData[currentGlobalType] || [];
+  const existingItems = globalListData[listType] || [];
   const existingSet = new Set(existingItems);
   const newItems = batchItems.filter((item) => !existingSet.has(item));
   if (!newItems.length) {
@@ -1124,12 +1221,14 @@ async function appendGlobalList() {
   const merged = [...existingItems, ...newItems];
   try {
     const saved = await api.safePost("settings/global-list", {
-      type: currentGlobalType,
+      type: listType,
       items: merged,
     });
-    globalListData[currentGlobalType] = Array.isArray(saved) ? saved : merged;
-    clearBatchInput(els.globalListBatchInput);
-    renderGlobalList();
+    globalListData[listType] = Array.isArray(saved) ? saved : merged;
+    if (currentGlobalType === listType) {
+      clearBatchInput(els.globalListBatchInput);
+      renderGlobalList();
+    }
     const skipped = batchItems.length - newItems.length;
     const msg = skipped > 0 ? `已添加 ${newItems.length} 个（${skipped} 个重复已跳过）` : `已添加 ${newItems.length} 个`;
     showToast(msg);
@@ -1299,7 +1398,7 @@ async function init() {
   }
 
   try {
-    api = createApi(bridge, () => currentAccount);
+    api = createApi(bridge, () => currentAccount, () => accountSwitchToken);
   } catch (error) {
     return;
   }

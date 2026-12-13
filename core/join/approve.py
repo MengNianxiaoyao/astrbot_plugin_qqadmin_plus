@@ -9,7 +9,7 @@ from .state import JoinState
 
 
 class JoinApprover:
-    """人工审批进群申请：引用通知精确匹配 + 文本兜底。"""
+    """人工审批：只处理已登记申请，群聊命令必须在申请所属群执行。"""
 
     def __init__(self, state: JoinState):
         self.state = state
@@ -25,64 +25,64 @@ class JoinApprover:
         return None
 
     @staticmethod
-    def _approve_fail_hint(exc: Exception) -> str:
-        """依据进群审批 API 报错文案给出针对性提示。"""
+    def _settled_hint(exc: Exception) -> str | None:
+        """OneBot 报告申请已处理时返回提示，其他错误交给调用方。"""
         msg = str(exc).lower()
         if "already agree" in msg:
             return "这条申请已经被同意了"
         if "already refuse" in msg or "already disagree" in msg:
             return "这条申请已经被驳回了"
-        return "处理失败，该申请可能已失效或已被处理，请核对后重试"
+        return None
+
+    async def settle(self, client, entry: dict, approve: bool, reason: str = "") -> str:
+        """命令与面板共用的审批及状态清理；接口失败保留登记。"""
+        flag = entry["flag"]
+        account = entry.get("account", "")
+        try:
+            await client.set_group_add_request(
+                flag=flag, sub_type="add", approve=approve, reason="" if approve else reason
+            )
+        except Exception as exc:
+            if (reply := self._settled_hint(exc)) is None:
+                raise
+        else:
+            nickname = entry.get("nickname") or "该用户"
+            if approve:
+                reply = f"已同意{nickname}进群"
+            else:
+                reply = f"已拒绝{nickname}进群"
+                if reason:
+                    reply += f"\n理由：{reason}"
+        self.state.drop_application_by_flag(flag, account)
+        self.state.drop_pending(lambda k, r: r["flag"] == flag and r.get("account", "") == account)
+        return reply
 
     async def set_approve(self, event: AiocqhttpMessageEvent, extra: str = "", approve: bool = True) -> str | None:
-        """处理进群申请：优先按引用消息ID精确匹配，失败则按文本内容定位兜底。"""
+        """引用ID或文本中的 flag 仅用于查登记，不作为可直接执行的凭据。"""
         text = await extract_quoted_message_text(event)
         reply_id = get_reply_message_id(event)
         if not text and not reply_id:
             return "未引用任何【进群申请】"
 
-        nickname = None
-        flag = None
-        pending_entry = None
-
-        # A2：按被引用消息ID精确匹配已登记的通知（只查看不取出，落定成功后按 flag 统一清）
-        if reply_id:
-            pending_entry = self.state.pending.get(reply_id)
-            if pending_entry:
-                flag = pending_entry["flag"]
-                nickname = pending_entry["nickname"]
-
-        # A1：兜底从通知文本中按内容定位解析（不依赖固定行号）；拿不到文本时只靠 A2
-        if flag is None and text:
-            try:
-                nickname = self._extract_field(text, "昵称：") or nickname
-                flag = self._extract_field(text, "flag：") or flag
-            except Exception as e:
-                logger.error(f"解析进群申请引用失败: {e}")
-                return "这条申请格式不对"
-
-        if not flag:
-            return "引用的可能不是【进群申请】或该申请已失效"
-
-        nickname = nickname or "该用户"
+        account = str(event.get_self_id())
+        entry = self.state.pending.get(f"{account}:{reply_id}") or self.state.pending.get(reply_id)
+        if entry is None and text:
+            flag = self._extract_field(text, "flag：")
+            entry = next(
+                (r for r in self.state.pending.values() if r["flag"] == flag and r.get("account") == account), None
+            )
+        if entry is None:
+            return "未找到已登记的进群申请，申请可能已失效或已被处理"
+        entry_account = entry.get("account", "")
+        if entry_account != account and (entry_account or entry.get("platform_id") != event.get_platform_id()):
+            return "该申请不属于当前机器人账号"
+        if not event.is_private_chat() and entry["gid"] != event.get_group_id():
+            return "请在申请所属群内处理，或由 Bot 管理员私聊审批"
         try:
-            await event.bot.set_group_add_request(flag=flag, sub_type="add", approve=approve, reason=extra)
-            # 人工落定后清除跨群申请记录与待审批登记（引用/兜底路径统一按 flag 清）
-            self.state.drop_application_by_flag(flag)
-            self.state.drop_pending(lambda k, r: r.get("flag") == flag)
-            if approve:
-                reply = f"已同意{nickname}进群"
-            else:
-                reply = f"已拒绝{nickname}进群" + (f"\n理由：{extra}" if extra else "")
-            return reply
+            return await self.settle(event.bot, entry, approve, extra)
         except Exception as e:
             logger.error(f"处理进群申请失败: {e}")
-            hint = self._approve_fail_hint(e)
-            err = str(e).lower()
-            if "already agree" in err or "already refuse" in err or "already disagree" in err:
-                # 站外已处理：登记已无意义，按 flag 对账，避免待审核计数占位
-                self.state.drop_pending(lambda k, r: r.get("flag") == flag)
-            return hint
+            return "处理失败，该申请可能已失效或已被处理，请核对后重试"
 
     async def agree_add_group(self, event: AiocqhttpMessageEvent, extra: str = "") -> str | None:
         """批准进群申请"""

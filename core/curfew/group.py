@@ -44,6 +44,7 @@ class GroupCurfew:
         scheduler: AsyncIOScheduler,
         active: bool = False,
         on_status_change: Callable[["GroupCurfew"], Awaitable[None]] | None = None,
+        operation_lock: asyncio.Lock | None = None,
     ):
         self.bot = bot
         self.group_id = group_id
@@ -56,6 +57,8 @@ class GroupCurfew:
         self.whole_ban_status = active
         self._on_status_change = on_status_change
         self._lock = asyncio.Lock()
+        self._operation_lock = operation_lock or asyncio.Lock()
+        self._registration: object | None = None
 
     async def _notify_status_change(self):
         if self._on_status_change is None:
@@ -65,52 +68,64 @@ class GroupCurfew:
         except Exception as e:
             logger.warning(f"群 {self.group_id} 宵禁状态保存失败: {e}")
 
-    async def _set_whole_ban(self, enable: bool, notice: str | None):
-        """翻转全员禁言：成功后发通知，失败回滚状态并保留任务以便下次重试。"""
+    async def _set_whole_ban(self, enable: bool, notice: str | None) -> bool:
+        """接口成功后才更新状态；失败保留任务与持久化状态。"""
         async with self._lock:
             if self.whole_ban_status == enable:
-                return
+                return True
+            try:
+                await self.bot.set_group_whole_ban(group_id=int(self.group_id), enable=enable)
+            except Exception as e:
+                action = "开启" if enable else "解除"
+                logger.error(f"群 {self.group_id} 宵禁{action}失败: {e}", exc_info=True)
+                return False
             self.whole_ban_status = enable
-        try:
-            await self.bot.set_group_whole_ban(group_id=int(self.group_id), enable=enable)
-        except Exception as e:
-            action = "开启" if enable else "解除"
-            logger.error(f"群 {self.group_id} 宵禁{action}失败: {e}", exc_info=True)
-            async with self._lock:
-                self.whole_ban_status = not enable
-            return
 
         # 通知失败不应回滚已经生效的禁言状态
+        await self._notify_status_change()
         if notice:
             try:
                 await self.bot.send_group_msg(group_id=int(self.group_id), message=notice)
             except Exception as e:
                 logger.warning(f"群 {self.group_id} 宵禁通知发送失败: {e}")
         logger.info(f"群 {self.group_id} 已{'开启' if enable else '解除'}全体禁言")
-        await self._notify_status_change()
+        return True
 
     async def _enable_curfew(self):
         """开启宵禁"""
-        await self._set_whole_ban(True, f"【{self._start_time_str}】本群宵禁开始！")
+        return await self._set_whole_ban(True, f"【{self._start_time_str}】本群宵禁开始！")
 
     async def _disable_curfew(self, notify: bool = True):
         """关闭宵禁；手动关闭时不发定时结束通知。"""
-        await self._set_whole_ban(False, f"【{self._end_time_str}】本群宵禁结束！" if notify else None)
+        return await self._set_whole_ban(False, f"【{self._end_time_str}】本群宵禁结束！" if notify else None)
+
+    async def _run_scheduled(self, enable: bool, registration: object):
+        """定时回调与启停共用群锁；旧注册的排队回调不再执行。"""
+        async with self._operation_lock:
+            if registration is not self._registration:
+                return
+            if enable:
+                await self._enable_curfew()
+            else:
+                await self._disable_curfew()
 
     async def start_curfew_task(self):
         """注册 APScheduler 定时任务"""
         hour_s, minute_s = _hhmm(self._start_time_str)
         hour_e, minute_e = _hhmm(self._end_time_str)
+        self._registration = object()
 
         self.start_job = self.scheduler.add_job(
-            self._enable_curfew,
+            self._run_scheduled,
+            args=[True, self._registration],
             trigger=CronTrigger(hour=hour_s, minute=minute_s),
             name=f"curfew_start_{self.group_id}",
             misfire_grace_time=60,  # 如果错过 60 秒内仍执行
             replace_existing=True,
         )
         self.end_job = self.scheduler.add_job(
-            self._disable_curfew,
+            self._run_scheduled,
+            args=[False, self._registration],
             trigger=CronTrigger(hour=hour_e, minute=minute_e),
             name=f"curfew_end_{self.group_id}",
             misfire_grace_time=60,
@@ -128,6 +143,7 @@ class GroupCurfew:
 
     def stop_curfew_task(self):
         """移除 APScheduler 任务（同步即可）"""
+        self._registration = None
         for job in (self.start_job, self.end_job):
             if job:
                 try:

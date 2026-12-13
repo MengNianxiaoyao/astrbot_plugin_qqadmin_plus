@@ -22,7 +22,7 @@ from .core import (
     RecallHandle,
 )
 from .data import QQAdminDB, QQAdminGlobalList
-from .group_cache import QQGroupInfoCache
+from .group_cache import QQGroupInfoCache, iter_aiocqhttp_clients
 from .permission import PermissionManager
 from .utils import BackgroundTasks
 from .web import QQAdminWebController
@@ -65,6 +65,7 @@ class QQAdminApp:
         )
 
         self._background = BackgroundTasks("后台任务")
+        self._listeners = {}
 
     # ---------- 生命周期 ----------
 
@@ -74,33 +75,51 @@ class QQAdminApp:
     async def start(self) -> None:
         """初始化存储，发现插件账号，并恢复依赖平台连接的定时任务。"""
         await self.db.init()
-        # 账号可用后把旧库的共享配置迁移到各账号（幂等；未连上时下次平台加载再试）
-        await self._sync_accounts()
-        self.spawn(self.curfew.initialize())
+        self._watch_clients()
+        accounts = await self._sync_accounts()
+        self.spawn(self.curfew.initialize(accounts))
         self.spawn(self.lottery.initialize())
 
-    async def _sync_accounts(self) -> None:
+    async def _sync_accounts(self) -> list[dict]:
         """发现账号并迁移旧数据；全部适配器都解析后才清理旧版共享文件。"""
         accounts = await self.group_cache.list_accounts()
         self.db.cleanup_root_store()
-        if not self.group_cache.legacy_complete:
-            return
-        account_ids = [str(item.get("bot_id") or "") for item in accounts if item.get("bot_id")]
-        self.global_list.cleanup_legacy(account_ids)
-        self.banpro.cleanup_legacy(account_ids)
+        if self.group_cache.legacy_complete:
+            account_ids = [item["bot_id"] for item in accounts]
+            self.global_list.cleanup_legacy(account_ids)
+            self.banpro.cleanup_legacy(account_ids)
+        return accounts
 
     async def stop(self) -> None:
+        self.web.unregister_routes()
         self.banpro.stop()
+        self._watch_clients(stop=True)
+        await self._cancel_bg_tasks()
         await self.lottery.stop()
         await self.curfew.stop_all_tasks()
-        await self._cancel_bg_tasks()
         await self.db.close()
 
+    def _watch_clients(self, stop: bool = False) -> None:
+        """平台创建和 WebSocket 上线是两个事件，每个连接只监听一次。"""
+        clients = set() if stop else set(iter_aiocqhttp_clients(self.context))
+        for client in self._listeners.keys() - clients:
+            client.unsubscribe("meta_event.lifecycle.connect", self._listeners.pop(client))
+        for client in clients - self._listeners.keys():
+
+            async def connected(event, client=client):
+                if client in self._listeners:
+                    self.group_cache.connected(client, str(event.self_id))
+                    self.spawn(self._restore_accounts())
+
+            self._listeners[client] = client.on_websocket_connection(connected)
+
+    async def _restore_accounts(self) -> None:
+        accounts = await self._sync_accounts()
+        await self.curfew.initialize(accounts)
+
     def on_platform_loaded(self) -> None:
-        """平台（重）加载后重新发现账号并补齐宵禁与抽奖任务，initialize 内部幂等。"""
-        self.spawn(self._sync_accounts())
-        self.spawn(self.curfew.initialize())
-        self.spawn(self.lottery.initialize())
+        self._watch_clients()
+        self.spawn(self._restore_accounts())
 
     # ---------- 后台任务 ----------
 

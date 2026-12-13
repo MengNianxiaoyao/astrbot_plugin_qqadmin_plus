@@ -428,6 +428,7 @@ class QQAdminPageService:
             gid = self._normalize_group_id(gid)
         current = str(account or "").strip()
         items: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
         for key, r, _ttl, fresh in await self._scan_pending():
             rgid = str(r.get("gid") or "")
             if gid and rgid != gid:
@@ -436,6 +437,10 @@ class QQAdminPageService:
             entry_account = str(r.get("account") or "")
             if current and entry_account and entry_account != current:
                 continue
+            request_key = (entry_account, rgid, r["flag"])
+            if request_key in seen:
+                continue
+            seen.add(request_key)
             items.append(
                 {
                     "key": key,
@@ -457,7 +462,10 @@ class QQAdminPageService:
         state = self._require_join_state()
         if not key or key not in state.pending:
             raise ValueError("待审核记录不存在")
-        return state.drop_pending(lambda k, r: k == key)
+        entry = state.pending[key]
+        return state.drop_pending(
+            lambda k, r: r["flag"] == entry["flag"] and r.get("account", "") == entry.get("account", "")
+        )
 
     async def drop_pending_stale(self) -> int:
         """清除所有已过新鲜期的待审核登记（各群按自家有效期判定）。"""
@@ -471,21 +479,14 @@ class QQAdminPageService:
             raise ValueError("面板后端未接管平台，无法审批")
         if account:
             client = await self.group_cache.client_for(account)
-            if client is not None:
-                return [client]
-        candidates = []
-        get_inst = getattr(self.context, "get_platform_inst", None)
-        if platform_id and callable(get_inst):
-            platform = get_inst(platform_id)
-            if platform is not None:
-                candidates = [platform]
-        if candidates:
-            bots = []
-            for platform in candidates:
-                get_client = getattr(platform, "get_client", None)
-                bot = get_client() if callable(get_client) else getattr(platform, "bot", None)
-                if bot is not None:
-                    bots.append(bot)
+            if client is None:
+                raise ValueError("该申请所属的机器人账号不在线")
+            return [client]
+        if platform_id:
+            platform = self.context.get_platform_inst(platform_id)
+            if platform is None or (client := platform.get_client()) is None:
+                raise ValueError("该申请所属的平台连接不可用")
+            bots = [client]
         else:
             bots = iter_aiocqhttp_clients(self.context)
         if not bots:
@@ -499,28 +500,15 @@ class QQAdminPageService:
         entry = state.pending.get(key)
         if not entry:
             raise ValueError("待审核记录不存在")
-        flag = str(entry.get("flag") or "")
-        nickname = str(entry.get("nickname") or "") or "该用户"
-        if not flag:
+        if not entry.get("flag"):
             raise ValueError("该记录缺少 flag，请在群内处理")
+        approver = JoinApprover(state)
         last_err: Exception | None = None
         for bot in await self._resolve_qq_bots(entry.get("platform_id"), str(entry.get("account") or "")):
             try:
-                await bot.set_group_add_request(
-                    flag=flag, sub_type="add", approve=approve, reason="" if approve else reason
-                )
+                return await approver.settle(bot, entry, approve, reason)
             except Exception as e:
-                err = str(e).lower()
-                if "already agree" in err or "already refuse" in err or "already disagree" in err:
-                    state.drop_pending(lambda k, r: r.get("flag") == flag)
-                    return JoinApprover._approve_fail_hint(e)
                 last_err = e
-                continue
-            state.drop_application_by_flag(flag)
-            state.drop_pending(lambda k, r: r.get("flag") == flag)
-            if approve:
-                return f"已同意{nickname}进群"
-            return f"已拒绝{nickname}进群" + (f"\n理由：{reason}" if reason else "")
         raise ValueError(f"审批失败：{last_err}" if last_err else "审批失败")
 
     @staticmethod

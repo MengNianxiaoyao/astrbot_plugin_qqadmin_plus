@@ -195,7 +195,15 @@ class NormalHandle:
         enable: bool,
         message_id: str | int = "",
     ):
-        if not message_id:
+        if message_id:
+            try:
+                message = unwrap_data(await event.bot.get_msg(message_id=int(message_id)))
+            except Exception as e:
+                logger.warning(f"获取精华目标消息失败: {e}")
+                return "无法确认目标消息所属群，请稍后重试"
+            if not isinstance(message, dict) or str(message.get("group_id", "")) != event.get_group_id():
+                return "只能操作当前群的精华消息"
+        else:
             chain = event.get_messages()
             first_seg = chain[0] if chain else None
             if not isinstance(first_seg, Reply):

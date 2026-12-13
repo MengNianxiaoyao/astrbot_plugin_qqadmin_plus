@@ -23,8 +23,8 @@ class VoteSession:
         self.cfg = config
         self.db = db
         self.permissions = permissions
-        # 记录投票 {group_id: {"target": target_id, "starter": starter_id, "votes": {user_id: bool}, "expire": timestamp, "threshold": threshold,}}
-        self.vote_cache: dict[str, dict] = {}
+        # (账号, 群号) -> 当前投票；settling 标记处罚已经开始，之后不能取消或再次结算。
+        self.vote_cache: dict[tuple[str, str], dict] = {}
         self._settle_tasks: set[asyncio.Task] = set()
 
     @staticmethod
@@ -59,15 +59,20 @@ class VoteSession:
     async def _settle_vote(self, group_id: str, gid_int: int, bot_client, event, record: dict, ttl: int):
         """TTL 到期按多数票结算（平票视为否决）；仅清理自己那条记录。"""
         await asyncio.sleep(ttl)
-        current = self.vote_cache.get(group_id)
-        if current is not record:
+        key = (event.get_self_id(), group_id)
+        if self.vote_cache.get(key) is not record or record.get("settling"):
             return  # 已被提前结算或取消
+        record["expired"] = True
         agree_count, disagree_count = self._tally(record)
         _, action = self._vote_label(record.get("kind", "mute"))
         try:
             nickname2 = await get_nickname(event, record["target"])
         except Exception:
             nickname2 = str(record["target"])
+
+        if self.vote_cache.get(key) is not record or record.get("settling"):
+            return
+        record["settling"] = True
 
         # 到期按多数票决定（平票视为否决）
         try:
@@ -94,8 +99,8 @@ class VoteSession:
             logger.warning(f"群{group_id}投票结算通知发送失败: {e}")
         finally:
             # 仅清理自己那条记录，避免误清后来的新投票
-            if self.vote_cache.get(group_id) is record:
-                self.vote_cache.pop(group_id, None)
+            if self.vote_cache.get(key) is record:
+                self.vote_cache.pop(key)
 
     async def start_vote_mute(self, event, ban_time: int | None = None) -> str | None:
         """发起投票禁言：一群同时只能有一场投票"""
@@ -112,6 +117,7 @@ class VoteSession:
             return "未指定要投票的用户（请使用真正的 @ 或引用其消息）"
         target_id = target_ids[0]
         group_id = event.get_group_id()
+        key = (event.get_self_id(), group_id)
         group_config = self.db.get_group_snapshot(group_id, account=event.get_self_id())
         if kind == "mute":
             # 命令参数可能以字符串传入，先归一化再交给范围解析
@@ -121,8 +127,8 @@ class VoteSession:
         bot_client = event.bot
         gid_int = int(group_id)
 
-        if group_id in self.vote_cache:
-            record = self.vote_cache[group_id]
+        if key in self.vote_cache:
+            record = self.vote_cache[key]
             existing_name, _ = self._vote_label(record.get("kind", "mute"))
             if record.get("target") == target_id:
                 return f"已存在对该用户的{existing_name}，可发送「取消投票」结束当前投票"
@@ -143,17 +149,19 @@ class VoteSession:
             "expire": expire_at,
             "threshold": threshold,
         }
-        self.vote_cache[group_id] = record
+        self.vote_cache[key] = record
+        task = asyncio.create_task(self._settle_vote(group_id, gid_int, bot_client, event, record, ttl))
+        self._settle_tasks.add(task)
+        task.add_done_callback(self._settle_tasks.discard)
 
         nickname = await get_nickname(event, target_id)
+        if self.vote_cache.get(key) is not record or record.get("expired"):
+            return "该投票已结束"
         if kind == "kick":
             start_msg = f"已发起对 {nickname} 的踢出投票，输入“【/赞同踢人】或【/反对踢人】”进行表态\n赞同满{threshold}票直接通过，{ttl}秒后结算（仅发起人/管理员可取消投票）"
         else:
             start_msg = f"已发起对 {nickname} 的{vote_name}(禁言{ban_time}秒)，输入“【/赞同禁言】或【/反对禁言】”进行表态\n赞同满{threshold}票直接通过，{ttl}秒后结算（仅发起人/管理员可取消投票）"
 
-        task = asyncio.create_task(self._settle_vote(group_id, gid_int, bot_client, event, record, ttl))
-        self._settle_tasks.add(task)
-        task.add_done_callback(self._settle_tasks.discard)
         return start_msg
 
     def stop(self):
@@ -166,7 +174,8 @@ class VoteSession:
     async def cancel_vote_mute(self, event: AiocqhttpMessageEvent) -> str | None:
         """取消当前群正在进行的投票（仅发起人/管理员；权限由装饰器校验）；结算任务醒来后见记录已消失会自动退出"""
         group_id = event.get_group_id()
-        record = self.vote_cache.get(group_id)
+        key = (event.get_self_id(), group_id)
+        record = self.vote_cache.get(key)
         if not record:
             return "当前没有进行中的投票"
         sender_id = str(event.get_sender_id())
@@ -175,7 +184,11 @@ class VoteSession:
             and await self.permissions.get_perm_level(event, sender_id) > PermLevel.ADMIN
         ):
             return "仅投票发起人或管理员可取消投票"
-        self.vote_cache.pop(group_id, None)
+        if self.vote_cache.get(key) is not record:
+            return "该投票已结束"
+        if record.get("settling"):
+            return "投票已开始结算，无法取消"
+        self.vote_cache.pop(key)
         vote_name, _ = self._vote_label(record.get("kind", "mute"))
         try:
             nickname = await get_nickname(event, record["target"])
@@ -189,9 +202,10 @@ class VoteSession:
         agree=True 表示赞同，False 表示反对
         """
         group_id = event.get_group_id()
+        key = (event.get_self_id(), group_id)
         voter_id = event.get_sender_id()
 
-        record = self.vote_cache.get(group_id)
+        record = self.vote_cache.get(key)
         if not record:
             return "当前没有进行中的投票"
 
@@ -201,22 +215,29 @@ class VoteSession:
             return "被投票者不能参与表态"
         _, action = self._vote_label(record.get("kind", "mute"))
 
-        # 记录/更新该用户的立场
+        if record.get("settling") or record.get("expired"):
+            return "投票正在结算，请稍候"
         record["votes"][voter_id] = agree
+        nickname = await get_nickname(event, target_id)
+        if self.vote_cache.get(key) is not record:
+            return "该投票已结束"
+        if record.get("settling"):
+            return "投票正在结算，请稍候"
 
         agree_count, disagree_count = self._tally(record)
-        nickname = await get_nickname(event, target_id)
 
         # 提前达成赞同阈值 → 立即执行
         if agree_count >= threshold:
+            record["settling"] = True
             try:
                 await self._punish(event.bot, int(group_id), record)
             except Exception:
                 logger.error(f"bot在群{group_id}权限不足，{action}失败")
-                return None
+                return f"投票通过，但{action}失败，请查看插件日志"
             finally:
                 # 清理记录（定时任务见前面会检测到记录已删除并直接返回）
-                self.vote_cache.pop(group_id, None)
+                if self.vote_cache.get(key) is record:
+                    self.vote_cache.pop(key)
             return f"投票通过！已{action}{nickname}"
 
         # 移除“反对阈值提前否决”，仅保留赞同阈值提前通过；否则等待 TTL 多数决，避免少数反对劫持

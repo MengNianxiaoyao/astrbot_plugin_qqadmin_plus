@@ -84,9 +84,9 @@ def decide(snapshot: GroupJoinSnapshot, applicant: Applicant, now: float) -> Dec
         return Decision(False, "黑名单用户", "block")
 
     # 2.QQ等级过低或隐藏
-    if user_level is None:
+    if snapshot.join_min_level > 0 and user_level is None:
         return Decision(None, "QQ等级可能被隐藏，人工审核", "level_hidden")
-    if snapshot.join_min_level > 0 and user_level < snapshot.join_min_level:
+    if snapshot.join_min_level > 0 and user_level is not None and user_level < snapshot.join_min_level:
         return Decision(False, f"QQ等级过低({user_level}<{snapshot.join_min_level})", "level_low")
 
     if comment:

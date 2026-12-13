@@ -28,7 +28,7 @@ class LotteryNotReadyError(Exception):
     """开奖前平台连接未就绪：整场推迟，等连接恢复后再开。"""
 
 
-# 连接未就绪时重新尝试开奖的间隔（秒），与 client_for 的静默窗口一致
+# 连接未就绪时重新尝试开奖的间隔（秒）
 DRAW_RETRY_DELAY = 10.0
 
 
@@ -38,7 +38,6 @@ class LotteryEngine:
         self.tasks: dict[str, asyncio.Task] = {}
         self.background = BackgroundTasks("抽奖后台任务")
         self._draw_retries: dict[str, asyncio.Task] = {}
-        self._client_retry_at = 0.0
 
     # ============================== 任务 ==============================
 
@@ -54,23 +53,22 @@ class LotteryEngine:
             mapping.pop(group_id, None)
 
     def forget_task(self, group_id: str):
-        task = self.tasks.pop(group_id, None)
+        task = self.tasks.get(group_id)
         if task is not None and task is not asyncio.current_task():
             task.cancel()
 
     def spawn(self, coro):
         self.background.spawn(coro)
 
-    def cancel_all(self):
-        for task in [*self.tasks.values(), *self._draw_retries.values()]:
+    async def cancel_all(self):
+        tasks = [*self.tasks.values(), *self._draw_retries.values()]
+        for task in tasks:
             task.cancel()
-        self.tasks.clear()
-        self._draw_retries.clear()
-        self.background.cancel()
+        await asyncio.gather(*tasks, *self.background.cancel(), return_exceptions=True)
 
     # ============================== 创建 ==============================
 
-    async def create(self, sender_id: str, data: dict[str, Any], client: Any) -> Lottery:
+    async def create(self, sender_id: str, data: dict[str, Any]) -> Lottery:
         busy = [gid for gid in data["groups"] if gid in self.handle.active]
         if busy:
             raise LotteryConflictError(busy)
@@ -112,7 +110,6 @@ class LotteryEngine:
             max_participants=data["max_participants"],
             deadline_label=deadline_label,
             bot_id=str(data.get("bot_id") or ""),
-            client=client,
         )
         for gid in lottery.groups:
             self.handle.active[gid] = lottery
@@ -211,8 +208,6 @@ class LotteryEngine:
             await asyncio.sleep(DRAW_RETRY_DELAY)
             if lottery.closed:
                 return
-            # 重试必须真正探测一次，不能被上次失败设置的静默窗口挡住
-            self._client_retry_at = 0.0
             await self.safe_draw(lottery, reason=reason)
             if lottery.closed or not lottery.closing:
                 # 已开奖/已取消，或其他异常已回滚，交给正常流程
@@ -266,7 +261,6 @@ class LotteryEngine:
         for gid in lottery.groups:
             if self.handle.active.get(gid) is lottery:
                 self.handle.active.pop(gid, None)
-            self.handle.last[gid] = lottery
             records = self.handle.history.setdefault(gid, [])
             records.insert(0, lottery)
             del records[MAX_HISTORY:]
@@ -283,53 +277,8 @@ class LotteryEngine:
     # ============================== 发奖 / 通知 ==============================
 
     async def client_for(self, lottery: Lottery):
-        if lottery.client is not None:
-            return lottery.client
-        cache = self.handle.group_cache
-        if cache is None:
-            logger.warning(f"抽奖没有群缓存，无法获取 aiocqhttp client: {lottery.group_id}")
-            return None
-        if time.time() < self._client_retry_at:
-            return None
-
-        # adapter 存在不代表 WebSocket 已连上：每轮限时发现并按 bot_id 匹配登录信息，
-        # 最多约 3 秒；拿不到就跳过本次通知，30 秒内不再重试，避免拖慢开奖。
-        client = None
-        for attempt in range(3):
-            if attempt:
-                await asyncio.sleep(0.4)
-            try:
-                client = await asyncio.wait_for(
-                    cache.get_client(bot_id=lottery.bot_id, group_id=lottery.group_id),
-                    timeout=0.8,
-                )
-            except Exception as e:
-                logger.debug(f"抽奖探测 aiocqhttp 连接失败: {e}")
-                client = None
-            if client is None:
-                continue
-            # 旧数据没有 bot_id，get_client 无法按登录信息确认，补一次轻量探测
-            if not lottery.bot_id and not await self._client_ready(client):
-                client = None
-                continue
-            break
-
-        if client is None:
-            self._client_retry_at = time.time() + DRAW_RETRY_DELAY
-            logger.warning(f"抽奖没有可用的 aiocqhttp 连接（bot {lottery.bot_id or '未知'}）")
-            return None
-        self._client_retry_at = 0.0
-        lottery.client = client
-        return client
-
-    @staticmethod
-    async def _client_ready(client) -> bool:
-        """轻量就绪探测：能拿到登录信息才认为连接真正可用。"""
-        try:
-            await asyncio.wait_for(client.get_login_info(), timeout=0.6)
-            return True
-        except Exception:
-            return False
+        """每次从当前适配器取连接，登录探测和 TTL 统一由群缓存处理。"""
+        return await self.handle.group_cache.get_client(bot_id=lottery.bot_id)
 
     @staticmethod
     def _assign_pending_items(lottery: Lottery):

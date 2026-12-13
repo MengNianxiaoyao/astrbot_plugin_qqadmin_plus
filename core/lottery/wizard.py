@@ -211,7 +211,7 @@ class LotteryWizard:
                     return
                 data["min_level"], data["titles"], data["threshold_all"] = parsed
                 try:
-                    lottery = await h.engine.create(sender_id, data, wait_event.bot)
+                    lottery = await h.engine.create(sender_id, data)
                 except LotteryConflictError as e:
                     # 选择期间群被另一场抽奖占用：解除旧选择，回到群选择步骤
                     old_groups = data.pop("groups", [])

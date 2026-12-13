@@ -23,7 +23,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
 )
 
 from ..data import QQAdminDB
-from ..utils import extract_list, load_json, safe_int, save_json_atomic, unwrap_data
+from ..utils import extract_list, get_group_member, load_json, safe_int, save_json_atomic, unwrap_data
 from .normalize import (
     build_fallback_group,
     extract_object,
@@ -110,10 +110,8 @@ class QQGroupInfoCache:
                 self._known = {str(k): str(v) for k, v in known.items() if str(v).isdigit()}
 
         self._states: dict[str, _AccountState] = {}
-        # id(client) -> bot QQ；连接对象被替换后会重新解析
-        self._bot_ids: dict[int, str] = {}
-        self._probe_at: dict[int, float] = {}
-        self._probe_ok: dict[int, bool] = {}
+        # id(client) -> (探测时间, 最近一次识别的 QQ, 是否在线)
+        self._probes: dict[int, tuple[float, str, bool]] = {}
         # 本次账号发现是否已解析全部适配器；用于决定能否清理旧版共享文件
         self.legacy_complete = False
 
@@ -144,11 +142,12 @@ class QQGroupInfoCache:
                 seen.add(bot_id)
                 entries.append({"bot_id": bot_id, "platform_id": platform_id, "online": False})
 
-        # 仍有适配器未解析出 bot QQ（未登录且无历史映射）时先保留旧库共享行，
-        # 等它上线后再迁移，避免暂时离线的账号拿不到旧配置。
-        unresolved = any(not bot_id and platform_id not in self._known for platform_id, bot_id, _ in probed)
-        await self.db.adopt_legacy([entry["bot_id"] for entry in entries], complete=not unresolved)
-        self.legacy_complete = not unresolved
+        # 冷启动时平台逐个加载，等配置中的 QQ 平台全部就绪再删除迁移源。
+        expected = {p["id"] for p in self.context.get_config()["platform"] if p["type"] == "aiocqhttp" and p["enable"]}
+        online_ids = {pid for pid, bot_id, online in probed if bot_id and online}
+        complete = bool(expected) and expected == online_ids
+        await self.db.adopt_legacy([entry["bot_id"] for entry in entries], complete=complete)
+        self.legacy_complete = complete
         return entries
 
     async def _probe_adapter(self, inst: AiocqhttpAdapter) -> tuple[str, str, bool]:
@@ -163,18 +162,27 @@ class QQGroupInfoCache:
         bot_id, online = await self._identify(client)
         return platform_id, bot_id, online
 
+    def connected(self, client: Any, bot_id: str) -> None:
+        """连接事件立即更新离线探测缓存。"""
+        self._probes[id(client)] = (time.monotonic(), bot_id, True)
+
     async def _identify(self, client: Any) -> tuple[str, bool]:
         """返回 (bot QQ, 是否在线)；探测结果在 PROBE_TTL 内复用，避免反复打接口。"""
         key = id(client)
-        if time.time() - self._probe_at.get(key, 0.0) < PROBE_TTL_SECONDS:
-            return self._bot_ids.get(key, ""), self._probe_ok.get(key, False)
+        cached = self._probes.get(key)
+        if cached and time.monotonic() - cached[0] < PROBE_TTL_SECONDS:
+            return cached[1], cached[2]
         info = await self._login_info(client)
+        # 探测期间收到上线事件时，沿用更新后的身份。
+        latest = self._probes.get(key)
+        if latest is not cached and latest:
+            return latest[1], latest[2]
         bot_id = str(info.get("user_id") or "").strip()
-        if bot_id.isdigit():
-            self._bot_ids[key] = bot_id
-        self._probe_at[key] = time.time()
-        self._probe_ok[key] = bool(info)
-        return self._bot_ids.get(key, ""), bool(info)
+        online = bot_id.isdigit()
+        if not online:
+            bot_id = cached[1] if cached else ""
+        self._probes[key] = (time.monotonic(), bot_id, online)
+        return bot_id, online
 
     @staticmethod
     async def _login_info(client: Any) -> dict[str, Any]:
@@ -570,27 +578,8 @@ class QQGroupInfoCache:
         client = await self.client_for(account)
         if client is None:
             return "unknown"
-        try:
-            try:
-                result = await self._call_action(
-                    client,
-                    "get_group_member_info",
-                    group_id=int(group_id),
-                    user_id=int(account),
-                    no_cache=True,
-                )
-            except TypeError:
-                # 部分 OneBot 实现不认 no_cache，退回普通查询
-                result = await self._call_action(
-                    client,
-                    "get_group_member_info",
-                    group_id=int(group_id),
-                    user_id=int(account),
-                )
-        except Exception as exc:
-            logger.debug("Failed to fetch bot role for %s via bot %s: %s", group_id, account, format_error(exc))
-            return "unknown"
-        return self._parse_bot_role(extract_object(result)) or "unknown"
+        info = await get_group_member(client, group_id, account, timeout_secs=API_TIMEOUT_SECONDS, no_cache=True)
+        return self._parse_bot_role(info) or "unknown"
 
     # ---------- 并发原语 ----------
 

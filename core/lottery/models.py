@@ -3,7 +3,6 @@
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
 
 STORE_VERSION = 2
 WIZARD_TIMEOUT = 180
@@ -33,7 +32,6 @@ class Lottery:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
     delivery: str = "manual"
     stock: list[str] = field(default_factory=list)
-    delivery_failures: list[tuple[str, str]] = field(default_factory=list)
     participants: dict[str, str] = field(default_factory=dict)
     # 参与者 -> 实际参与群，用于开奖明细标注中奖人所在群
     user_groups: dict[str, str] = field(default_factory=dict)
@@ -55,7 +53,6 @@ class Lottery:
     closed: bool = False
     closing: bool = False
     bot_id: str = ""
-    client: Any = None
 
 
 def instant_chance(lottery: Lottery) -> float:

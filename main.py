@@ -19,6 +19,7 @@ from astrbot.api.star import Context, Star
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.star.filter.command import GreedyStr
 
 from .app import QQAdminApp
 from .permission import (
@@ -78,11 +79,12 @@ class QQAdminPlugin(Star):
 
     @filter.command("全禁", alias={"全员禁言", "群全员禁言"})
     @perm_required_for
-    async def set_group_whole_ban(self, event: AiocqhttpMessageEvent, enable: bool | str = True):
+    async def set_group_whole_ban(self, event: AiocqhttpMessageEvent, enable: str = "开"):
         """全禁 开/关, 开启或关闭群全员禁言"""
-        enable = parse_bool(enable, default=True)
+        enable = parse_bool(enable, default=None)
         if enable is None:
-            enable = True
+            yield event.plain_result("用法：全禁 开/关")
+            return
         if result := await self.app.normal.set_group_whole_ban(event, enable):
             yield event.plain_result(result)
 
@@ -324,6 +326,7 @@ class QQAdminPlugin(Star):
         event.stop_event()
 
     @filter.command("领奖")
+    @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
     @private_only("请私聊机器人发送「领奖」领取预存奖品")
     async def claim_lottery(self, event: AiocqhttpMessageEvent):
         """私聊领取预存奖品（普通成员也可用，不走权限门禁）"""
@@ -376,10 +379,10 @@ class QQAdminPlugin(Star):
     async def upload_group_file(
         self,
         event: AiocqhttpMessageEvent,
-        path: str | int | None = None,
+        path: GreedyStr,
     ):
         "上传群文件 <文件夹名/文件名 | 文件名>"
-        if result := await self.app.file.upload_group_file(event, "" if path is None else str(path)):
+        if result := await self.app.file.upload_group_file(event, path):
             yield event.plain_result(result)
 
     @filter.command("删除群文件")
@@ -387,10 +390,10 @@ class QQAdminPlugin(Star):
     async def delete_group_file(
         self,
         event: AiocqhttpMessageEvent,
-        path: str | int | None = None,
+        path: GreedyStr,
     ):
         "删除群文件 <文件夹名/序号> <文件名/序号>"
-        if result := await self.app.file.delete_group_file(event, "" if path is None else str(path)):
+        if result := await self.app.file.delete_group_file(event, path):
             yield event.plain_result(result)
 
     @filter.command("查看群文件")
@@ -398,7 +401,7 @@ class QQAdminPlugin(Star):
     async def view_group_file(
         self,
         event: AiocqhttpMessageEvent,
-        path: str | int | None = None,
+        path: GreedyStr,
     ):
         "查看群文件 <文件夹名/序号> <文件名/序号>"
         if result := await self.app.file.view_group_file(event, path):
@@ -585,13 +588,17 @@ class QQAdminPlugin(Star):
         self,
         event: AiocqhttpMessageEvent,
         path: str,
+        folder: str = "",
     ):
         """
-        上传本地文件到当前群的群文件。
+        Bot 管理员上传本地文件到当前群的群文件。
         Args:
-            path(string): 本地文件路径，可包含群文件夹路径。
+            path(string): 本地文件路径。
+            folder(string): 可选的群文件夹名称，留空上传到根目录。
         """
-        return await self.app.file.upload_group_file(event, path)
+        if str(event.get_sender_id()) not in self.app.cfg.admins_id:
+            return "本地文件上传仅限 Bot 管理员"
+        return await self.app.file.upload_local_file(event, path, folder)
 
     @filter.llm_tool()
     @llm_guarded_for

@@ -73,13 +73,13 @@ class JoinReviewer:
 
         return None
 
-    async def _reconcile_pending_by_membership(self, gid: str, client, ttl: float) -> int:
+    async def _reconcile_pending_by_membership(self, gid: str, account: str, client, ttl: float) -> int:
         """按成员关系对账：待定者若已在群里（站外批准但事件漏掉），清掉其登记。
         探测失败按“不在群里”处理，只清确定已进群的。返回清除条数。"""
         if client is None:
             return 0
         uids: list[str] = []
-        for _, r in self.state.fresh_entries(gid, ttl=ttl):
+        for _, r in self.state.fresh_entries(gid, account, ttl=ttl):
             uid = str(r.get("uid") or "")
             if uid and uid not in uids:
                 uids.append(uid)
@@ -96,7 +96,11 @@ class JoinReviewer:
         cleared = 0
         for uid in await asyncio.gather(*[_is_member(u) for u in uids]):
             if uid:
-                cleared += self.state.drop_pending(lambda k, r, uid=uid: r.get("gid") == gid and r.get("uid") == uid)
+                cleared += self.state.drop_pending(
+                    lambda k, r, uid=uid: (
+                        r["gid"] == gid and r["uid"] == uid and r.get("account") in (None, "", account)
+                    )
+                )
         return cleared
 
     async def _find_other_group(self, gid: str, uid: str, account: str, client=None) -> str | None:
@@ -167,12 +171,12 @@ class JoinReviewer:
         counts = await self._group_counts(gid, client) if full_reject else None
         slots_left = counts[1] - counts[0] if counts else None
         pending_ttl = pending_ttl_secs(await get_config(gid, "join_pending_ttl", PENDING_DEFAULT_DAYS))
-        pending_count = len(self.state.fresh_entries(gid, ttl=pending_ttl))
+        pending_count = sum(r["uid"] != uid for _, r in self.state.fresh_entries(gid, account, ttl=pending_ttl))
         if full_reject and slots_left is not None and pending_count + 1 > slots_left and client is not None:
             # 真要超限驳回前先对账：把已在群里的待定者清掉重算，避免站外批准漏事件导致误拦。
             # 平时不触发，本次申请零额外开销。
-            await self._reconcile_pending_by_membership(gid, client, pending_ttl)
-            pending_count = len(self.state.fresh_entries(gid, ttl=pending_ttl))
+            await self._reconcile_pending_by_membership(gid, account, client, pending_ttl)
+            pending_count = sum(r["uid"] != uid for _, r in self.state.fresh_entries(gid, account, ttl=pending_ttl))
         return GroupJoinSnapshot(
             join_full_reject=full_reject,
             join_full_msg=await get_config(gid, "join_full_msg", "群人数已满"),
@@ -191,7 +195,7 @@ class JoinReviewer:
             reject_word_block=await get_config(gid, "reject_word_block", False),
             join_accept_words=await get_config(gid, "join_accept_words", []),
             join_max_time=max_fail,
-            fail_count=self.state.fail_count(f"{gid}_{uid}") if max_fail > 0 else 0,
+            fail_count=self.state.fail_count(f"{account}_{gid}_{uid}") if max_fail > 0 else 0,
             join_no_match_reject=await get_config(gid, "join_no_match_reject"),
         )
 
@@ -215,7 +219,7 @@ class JoinReviewer:
         """
         snapshot = await self._load_snapshot(gid, uid, account, client)
         decision = decide(snapshot, Applicant(uid, comment, user_level), time.time())
-        key = f"{gid}_{uid}"
+        key = f"{account}_{gid}_{uid}"
         if EFFECT_COUNT_FAIL in decision.effects:
             self.state.record_fail(key)
         if EFFECT_CLEAR_FAIL in decision.effects:

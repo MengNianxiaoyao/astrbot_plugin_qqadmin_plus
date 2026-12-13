@@ -42,6 +42,7 @@ class QQAdminWebController:
     ):
         self.context = context
         self.plugin_name = cfg.plugin_name
+        self._handlers: set[Callable] = set()
         self.service = QQAdminPageService(cfg, db, group_cache, global_list, banpro, permissions, join_state, context)
 
     def register_routes(self) -> None:
@@ -162,12 +163,21 @@ class QQAdminWebController:
             ),
         ]
         for path, handler, methods, desc in routes:
+            wrapped = self._wrap_handler(handler)
+            self._handlers.add(wrapped)
             self.context.register_web_api(
                 f"/{self.plugin_name}{path}",
-                self._wrap_handler(handler),
+                wrapped,
                 methods,
                 desc,
             )
+
+    def unregister_routes(self) -> None:
+        """AstrBot 4.30.4 没有注销方法，只移除本实例持有的回调。"""
+        self.context.registered_web_apis[:] = [
+            api for api in self.context.registered_web_apis if api[1] not in self._handlers
+        ]
+        self._handlers.clear()
 
     @staticmethod
     def _jsonify(payload: dict[str, Any]):

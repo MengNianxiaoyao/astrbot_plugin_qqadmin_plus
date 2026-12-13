@@ -23,13 +23,12 @@ from .wizard import LotteryWizard
 
 
 class LotteryHandle:
-    def __init__(self, context, config: PluginConfig, group_cache=None):
+    def __init__(self, context, config: PluginConfig, group_cache):
         self.context = context
         self.group_cache = group_cache
         self.tz = get_plugin_timezone(context)
         self.store = LotteryStore(config.data_dir / "lottery_data.json")
         self.active: dict[str, Lottery] = {}
-        self.last: dict[str, Lottery] = {}
         self.history: dict[str, list[Lottery]] = {}
         self.wizards: set[str] = set()
         self._init_lock = asyncio.Lock()
@@ -55,10 +54,9 @@ class LotteryHandle:
             await self.initialize()
 
     async def stop(self):
+        await self.engine.cancel_all()
         if self._restored:
-            await self.save(immediate=True)
-        await self.store.flush()
-        self.engine.cancel_all()
+            await self.store.flush(self.snapshot)
 
     def snapshot(self) -> dict:
         return {
@@ -105,7 +103,6 @@ class LotteryHandle:
             restored = [by_id[rid] for rid in ids if isinstance(rid, str) and rid in by_id][:MAX_HISTORY]
             if restored:
                 self.history[str(gid)] = restored
-                self.last[str(gid)] = restored[0]
 
     def _restore_active(self, raw_active: list):
         now = time.time()
@@ -246,6 +243,8 @@ class LotteryHandle:
 
     async def claim(self, event: AiocqhttpMessageEvent) -> list[str]:
         """私聊领取预存奖品；群聊调用只提示私聊。"""
+        if event.get_platform_name() != "aiocqhttp":
+            return []
         if not event.is_private_chat():
             return ["请私聊机器人发送「领奖」领取预存奖品"]
         await self.ensure_ready()
@@ -293,9 +292,9 @@ class LotteryHandle:
                     text += f"\n用户 {user_id} 尚未参与"
             return [text]
 
-        lottery = self.last.get(group_id)
-        if lottery is None:
+        if not history:
             return ["本群暂无抽奖记录"]
+        lottery = history[0]
         if targets:
             user_id = targets[0]
             winner = next((name for uid, name in lottery.winners if uid == user_id), None)

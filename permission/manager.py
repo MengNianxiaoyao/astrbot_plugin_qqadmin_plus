@@ -48,7 +48,7 @@ class PermissionManager:
             return PermLevel.UNKNOWN
         if str(user_id) in self.cfg.admins_id:
             return PermLevel.SUPERUSER
-        cache_key = (str(group_id), str(user_id))
+        cache_key = (event.get_self_id(), str(group_id), str(user_id))
         cached = self._perm_cache.get(cache_key)
         if cached is not None:
             return cached

@@ -48,14 +48,15 @@ class ConfigNode:
 
     @classmethod
     def _schema(cls) -> dict[str, type]:
-        return cls._SCHEMA_CACHE.setdefault(cls, get_type_hints(cls))
+        if cls not in cls._SCHEMA_CACHE:
+            cls._SCHEMA_CACHE[cls] = get_type_hints(cls)
+        return cls._SCHEMA_CACHE[cls]
 
     @classmethod
     def _fields(cls) -> set[str]:
-        return cls._FIELDS_CACHE.setdefault(
-            cls,
-            {k for k in cls._schema() if not k.startswith("_")},
-        )
+        if cls not in cls._FIELDS_CACHE:
+            cls._FIELDS_CACHE[cls] = {k for k in cls._schema() if not k.startswith("_")}
+        return cls._FIELDS_CACHE[cls]
 
     @staticmethod
     def _is_optional(tp: type) -> bool:
@@ -177,6 +178,8 @@ class PluginConfig(ConfigNode):
         min_ban_time, max_ban_time = map(int, str(random_ban_time).split("~", 1))
         min_ban_time = max(min_ban_time, 1)
         max_ban_time = min(max(max_ban_time, min_ban_time), 2592000)
+        if min_ban_time > max_ban_time:
+            raise ValueError("禁言时长不能超过 2592000 秒")
         return min_ban_time, max_ban_time
 
     @staticmethod

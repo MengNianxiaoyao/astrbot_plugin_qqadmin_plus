@@ -2,6 +2,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from astrbot.api import logger
+
 from ...utils import load_json, save_json_atomic
 
 # 跨群申请记录有效期（秒）：QQ 进群申请过期后自动失效，不再阻拦其他群申请
@@ -34,16 +36,17 @@ class JoinState:
     """进群模块的运行时状态：失败计数、待审批登记、跨群申请记录。"""
 
     def __init__(self, data_dir: Path | None = None):
-        # 进群尝试计数：{群_QQ: 次数}，带 24h 过期
+        # 进群尝试计数：{账号_群_QQ: 次数}，带 24h 过期
         self.fail: dict[str, int] = {}
         self.fail_time: dict[str, float] = {}
-        # 待人工审批的进群申请：{通知消息ID: {flag, gid, uid, nickname, ts}}，落盘重启可恢复
+        # 待人工审批的进群申请：{账号:通知消息ID: {flag, gid, uid, nickname, ts}}，落盘重启可恢复
         self.pending: dict[str, dict] = {}
+        self._pending_dirty = False
         self._pending_path = (data_dir / PENDING_FILE) if data_dir is not None else None
         if self._pending_path is not None:
             self._load_pending()
-        # 跨群申请记录：{uid: {gid: {flag, ts, name}}}，用于多群同时申请判定
-        self.applied: dict[str, dict[str, dict]] = {}
+        # 跨群申请记录：{(account, uid): {gid: {flag, ts, name}}}
+        self.applied: dict[tuple[str, str], dict[str, dict]] = {}
 
     def fail_count(self, key: str, now: float | None = None) -> int:
         """读取失败计数（含 24h 过期语义，只读不 mutation）。"""
@@ -66,10 +69,16 @@ class JoinState:
         self.fail.pop(key, None)
         self.fail_time.pop(key, None)
 
-    def fresh_entries(self, gid: str, now: float | None = None, ttl: float = PENDING_TTL) -> list[tuple[str, dict]]:
-        """本群新鲜待审批登记 [(通知ID, 登记)]：计数取 len，对账取 uid，调用方各取所需。"""
+    def fresh_entries(
+        self, gid: str, account: str, now: float | None = None, ttl: float = PENDING_TTL
+    ) -> list[tuple[str, dict]]:
+        """本账号本群的新鲜申请，含无账号旧记录；同一申请发送多份通知只计一次。"""
         now = time.time() if now is None else now
-        return [(k, r) for k, r in self.pending.items() if r.get("gid") == gid and now - r.get("ts", 0) < ttl]
+        entries = {}
+        for key, record in self.pending.items():
+            if record.get("account") in (None, "", account) and record["gid"] == gid and now - record["ts"] < ttl:
+                entries.setdefault(record["flag"], (key, record))
+        return list(entries.values())
 
     def drop_pending(self, match: Callable[[str, dict], bool]) -> int:
         """按谓词批量清除登记并落盘，返回清除条数。"""
@@ -80,14 +89,25 @@ class JoinState:
             self._save_pending()
         return len(keys)
 
-    def _drop_stale(self, now: float) -> None:
-        """清理远超上限的登记，防止内存无限增长（用宽口径，各群新鲜期只在计数时收紧）。"""
-        threshold = now - PENDING_MAX_TTL
-        self.drop_pending(lambda k, r: r.get("ts", 0) < threshold)
+    def _trim_pending(self) -> None:
+        """同一申请的占位和管理员通知共用一个名额，淘汰时一起删除。"""
+        threshold = time.time() - PENDING_MAX_TTL
+        requests = {}
+        for key, record in list(self.pending.items()):
+            if record["ts"] < threshold:
+                del self.pending[key]
+                continue
+            request = (record.get("account") or "", record["gid"], record["flag"])
+            requests.setdefault(request, []).append(key)
+        for keys in list(requests.values())[:-PENDING_LIMIT]:
+            for key in keys:
+                del self.pending[key]
 
     def reload_pending(self) -> None:
-        """从落盘文件重读登记（面板“刷新”用：直接改 json 文件后无需重启即生效）。
-        写透不变式保证落盘是全集；文件损坏时保持内存不动。"""
+        """有未落盘变更时先重试保存，避免旧文件恢复已清除的记录。"""
+        if self._pending_dirty:
+            self._save_pending()
+            return
         self._load_pending()
 
     def _load_pending(self) -> None:
@@ -116,10 +136,13 @@ class JoinState:
         """写透落盘；IO 失败不影响审核主流程。"""
         if self._pending_path is None:
             return
+        self._pending_dirty = True
         try:
             save_json_atomic(self._pending_path, self.pending, indent=None)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.error(f"保存待审核登记失败，保留内存变更等待重试: {exc}")
+        else:
+            self._pending_dirty = False
 
     def track_pending(
         self,
@@ -133,7 +156,7 @@ class JoinState:
         account: str | None = None,
     ):
         """登记一条待人工审批的进群申请，供管理员回复审批时精确匹配；platform_id 用于面板直接批驳时定位 bot。"""
-        self.pending[key] = {
+        self.pending[f"{account or ''}:{key}"] = {
             "gid": gid,
             "uid": uid,
             "nickname": nickname,
@@ -143,14 +166,8 @@ class JoinState:
             "account": str(account or ""),
             "ts": time.time(),
         }
-        # 先清过期，再按最旧优先淘汰，保证登记总数受控
         if len(self.pending) > PENDING_LIMIT:
-            self._drop_stale(time.time())
-            overflow = len(self.pending) - PENDING_LIMIT
-            if overflow > 0:
-                oldest = sorted(self.pending.items(), key=lambda item: item[1].get("ts", 0))[:overflow]
-                for key, _record in oldest:
-                    self.pending.pop(key, None)
+            self._trim_pending()
         self._save_pending()
 
     def register_application(self, uid: str, gid: str, flag: str, name: str, account: str = ""):
@@ -169,46 +186,43 @@ class JoinState:
             oldest = sorted((r.get("ts", now), u, g) for u, groups in self.applied.items() for g, r in groups.items())
             for _, u, g in oldest[: total - 1000]:
                 self.applied.get(u, {}).pop(g, None)
-        self.applied.setdefault(uid, {})[gid] = {
+        self.applied.setdefault((account, uid), {})[gid] = {
             "flag": flag,
             "ts": now,
             "name": name or gid,
             "account": str(account or ""),
         }
 
-    def drop_application(self, uid: str, gid: str):
+    def drop_application(self, uid: str, gid: str, account: str):
         """清除指定用户的指定群申请记录（申请已落定）。"""
-        groups = self.applied.get(uid)
+        key = (account, uid)
+        groups = self.applied.get(key)
         if groups:
             groups.pop(gid, None)
             if not groups:
-                self.applied.pop(uid, None)
+                self.applied.pop(key, None)
 
-    def drop_application_by_flag(self, flag: str):
+    def drop_application_by_flag(self, flag: str, account: str):
         """按 flag 清除申请记录（人工审批落定后调用）。"""
         if not flag:
             return
         for u in list(self.applied):
             groups = self.applied[u]
-            for g in [g for g, r in groups.items() if r.get("flag") == flag]:
+            for g in [g for g, r in groups.items() if r.get("flag") == flag and r.get("account", "") == account]:
                 groups.pop(g, None)
             if not groups:
                 self.applied.pop(u, None)
 
     def find_earlier_application(self, uid: str, gid: str, account: str = "") -> str | None:
         """查找同一用户在同一账号管理的其他群更早的待定申请，返回群名（无则返回 None）。"""
-        recs = self.applied.get(uid, {})
+        recs = self.applied.get((account, uid), {})
         mine = recs.get(gid)
         if not mine:
             return None
-        account = str(account or "")
         my_key = (mine.get("ts", 0), gid)
         earliest = None
         for g, r in recs.items():
             if g == gid:
-                continue
-            entry_account = str(r.get("account") or "")
-            if account and entry_account and entry_account != account:
                 continue
             key = (r.get("ts", 0), g)
             if key < my_key and (earliest is None or key < earliest[0]):

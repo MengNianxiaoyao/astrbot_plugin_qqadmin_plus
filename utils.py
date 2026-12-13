@@ -52,6 +52,16 @@ def save_json_atomic(path: Path, data: Any, indent: int | None = 2) -> None:
     temp.replace(path)
 
 
+async def save_json_async(path: Path, snapshot: Any) -> None:
+    """取消协程不会停止写盘线程，等它写完再让调用方释放文件锁。"""
+    write = asyncio.create_task(asyncio.to_thread(save_json_atomic, path, snapshot))
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        await write
+        raise
+
+
 def account_storage_dir(data_dir: Path, account: str) -> Path:
     """账号级配置目录：data/<bot QQ>/；空/非法账号回退 data 根目录。"""
     name = str(account or "").strip()
@@ -491,23 +501,7 @@ def parse_cq_to_chain(text: str, allowed_roots: list[Path] | None = None) -> lis
                         last_pos = match.end()
                         continue
 
-                    def _is_allowed(path: Path) -> bool:
-                        for root in allowed_roots:
-                            try:
-                                if path.is_relative_to(root.resolve()):
-                                    return True
-                            except AttributeError:
-                                # py<3.9 fallback
-                                try:
-                                    path.relative_to(root.resolve())
-                                    return True
-                                except ValueError:
-                                    continue
-                            except ValueError:
-                                continue
-                        return False
-
-                    if not _is_allowed(resolved):
+                    if not any(resolved.is_relative_to(root.resolve()) for root in allowed_roots):
                         logger.warning(f"CQ image 越权访问已拦截: {raw}")
                         chain.append(Plain("[图片加载失败]"))
                         last_pos = match.end()

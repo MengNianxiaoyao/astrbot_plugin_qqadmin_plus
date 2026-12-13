@@ -4,16 +4,19 @@
 数字按列表序号解析；"a/b" 左为文件夹、右为文件名（数字同样按序号解）。
 """
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import wraps
+from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.message_components import File, Image, Reply, Video
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.utils.datetime_utils import generate_timestamp_id
 
 from ..config import PluginConfig
 from ..utils import download_file, extract_dicts, format_time
@@ -90,7 +93,19 @@ class FileHandle:
         - "数字/数字" -> 用快照解析 (folder序号/文件序号)
         """
         path = path.strip()
+        if not path:
+            return None, None
         mapping = root.mapping
+
+        # 兼容“文件夹 文件名”；真实名称含空格时按名称处理，含歧义可用 / 明确分隔。
+        if (
+            "/" not in path
+            and not any(item.get("folder_name") == path for item in root.folders)
+            and not any(item.get("file_name") == path for item in root.files)
+        ):
+            parts = path.split(maxsplit=1)
+            if len(parts) == 2:
+                path = "/".join(parts)
 
         def resolve_index(index: str, kind_filter: str | None = None) -> tuple[str | None, str | None]:
             """根据序号解析文件夹名或文件名，可选过滤类型，返回(kind, name)"""
@@ -212,7 +227,7 @@ class FileHandle:
                 if not safe_name or safe_name in {".", ".."}:
                     logger.error(f"非法文件名，已拒绝保存：{file_name}")
                     return None
-                file_path = self.data_dir / safe_name
+                file_path = self.data_dir / f"{generate_timestamp_id()}_{safe_name}"
                 # 只认本次下载结果：同名旧文件残留时不能当成本次上传内容
                 if await download_file(url, file_path):
                     return file_path
@@ -254,41 +269,40 @@ class FileHandle:
         if not file_name:
             return "路径未包含文件名，无法上传"
 
-        group_id = int(event.get_group_id())
-        client = event.bot
-
         # 拼接本地缓存路径
         file_path = await self._save_temp_file(event, file_name)
         if not file_path or not file_path.exists():
             return "请引用一个文件"
 
-        folder_id = None
-        if folder_name:
-            target_folder = await self._ensure_folder(event, root, folder_name)
-            if not target_folder:
-                return f"群文件夹【{folder_name}】创建或查找失败，已取消上传"
-            folder_id = target_folder["folder_id"]
-
-        upload_kwargs = {
-            "group_id": group_id,
-            "file": str(file_path),
-            "name": file_name,
-        }
-        if folder_id:
-            # go-cqhttp 标准字段是 folder；NapCat 同时兼容 folder_id
-            upload_kwargs["folder"] = folder_id
         try:
-            await client.upload_group_file(**upload_kwargs)
-        except Exception as e:
-            logger.error(f"上传群文件失败：{e}")
-            return f"上传失败：{e}"
+            return await self._upload_file(event, root, file_path, file_name, folder_name)
         finally:
             # 本地只是上传中转，无论成功失败都清掉，避免长期堆积
             try:
                 file_path.unlink(missing_ok=True)
             except Exception as e:
                 logger.debug(f"清理上传临时文件失败: {e}")
-        return f"群文件已上传：{path}"
+
+    @_friendly_errors("上传群文件")
+    async def upload_local_file(self, event: AiocqhttpMessageEvent, path: str, folder: str = ""):
+        """上传本地文件；源文件归调用方所有，不作临时文件清理。"""
+        file_path = await asyncio.to_thread(Path(path).resolve)
+        if not await asyncio.to_thread(file_path.is_file):
+            return "本地文件不存在"
+        root = await self._load_root(event)
+        return await self._upload_file(event, root, file_path, file_path.name, folder)
+
+    async def _upload_file(
+        self, event: AiocqhttpMessageEvent, root: RootFiles, file_path: Path, file_name: str, folder_name: str | None
+    ) -> str:
+        payload = {"group_id": int(event.get_group_id()), "file": str(file_path), "name": file_name}
+        if folder_name:
+            folder = await self._ensure_folder(event, root, folder_name)
+            if not folder:
+                return f"群文件夹【{folder_name}】创建或查找失败，已取消上传"
+            payload["folder"] = folder["folder_id"]
+        await event.bot.upload_group_file(**payload)
+        return f"群文件已上传：{folder_name + '/' if folder_name else ''}{file_name}"
 
     @_friendly_errors("删除群文件")
     async def delete_group_file(self, event: AiocqhttpMessageEvent, path: str):

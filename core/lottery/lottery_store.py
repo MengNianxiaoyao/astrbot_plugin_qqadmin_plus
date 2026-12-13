@@ -8,7 +8,7 @@ from typing import Any
 
 from astrbot.api import logger
 
-from ...utils import load_json, safe_int, save_json_atomic
+from ...utils import load_json, safe_int, save_json_async
 from .models import SAVE_DEBOUNCE, Lottery
 
 # v1 的 history 按群各存一份完整记录，迁移时用这些字段判断是否为同一场
@@ -75,12 +75,12 @@ class LotteryStore:
         if self._pending is None or self._pending.done():
             self._pending = asyncio.create_task(self._delayed_save())
 
-    async def flush(self):
-        """停用前把最新快照写盘（不中断正在进行的写，避免旧快照后落盘覆盖新数据）。"""
-        pending = self._pending
-        await self._flush(self._version)
-        if pending is not None and not pending.done():
-            pending.cancel()
+    async def flush(self, snapshot: Callable[[], dict[str, Any]]):
+        """停用时合并尚未写入的变更，只保存一次最终状态。"""
+        if self._pending is not None and not self._pending.done():
+            self._pending.cancel()
+            await asyncio.gather(self._pending, return_exceptions=True)
+        await self.save(snapshot, immediate=True)
 
     async def _delayed_save(self):
         await asyncio.sleep(SAVE_DEBOUNCE)
@@ -91,13 +91,9 @@ class LotteryStore:
             if version < self._version or self._snapshot is None:
                 return
             try:
-                snapshot = self._snapshot()
-                await asyncio.to_thread(self._write, snapshot)
+                await save_json_async(self.path, self._snapshot())
             except Exception as e:
                 logger.error(f"保存抽奖数据失败: {e}")
-
-    def _write(self, data: dict[str, Any]):
-        save_json_atomic(self.path, data)
 
     @staticmethod
     def _opt_float(value: Any) -> float | None:
@@ -139,11 +135,6 @@ class LotteryStore:
             for item in (record.get("winners") or [])
             if isinstance(item, (list, tuple)) and len(item) >= 2
         ]
-        failures = [
-            (str(item[0]), str(item[1]))
-            for item in (record.get("delivery_failures") or [])
-            if isinstance(item, (list, tuple)) and len(item) >= 2
-        ]
         titles_raw = record.get("titles")
         if isinstance(titles_raw, list):
             titles = [str(item).strip() for item in titles_raw if str(item).strip()]
@@ -162,7 +153,6 @@ class LotteryStore:
             label=str(record.get("label") or ""),
             delivery="private" if record.get("delivery") == "private" else "manual",
             stock=[str(item) for item in (record.get("stock") or []) if str(item)],
-            delivery_failures=failures,
             participants=participants,
             user_groups=user_groups,
             participant_count=safe_int(record.get("participant_count"), None) or len(participants),
@@ -187,22 +177,21 @@ class LotteryStore:
         return {
             "id": lottery.id,
             "group_id": lottery.group_id,
-            "groups": lottery.groups,
+            "groups": lottery.groups.copy(),
             "prize": lottery.prize,
             "copies": lottery.copies,
             "mode": lottery.mode,
             "starter": lottery.starter,
             "label": lottery.label,
             "delivery": lottery.delivery,
-            "stock": lottery.stock,
-            "delivery_failures": [list(item) for item in lottery.delivery_failures],
-            "participants": lottery.participants,
-            "user_groups": lottery.user_groups,
+            "stock": lottery.stock.copy(),
+            "participants": lottery.participants.copy(),
+            "user_groups": lottery.user_groups.copy(),
             "participant_count": lottery.participant_count,
-            "pending_items": lottery.pending_items,
+            "pending_items": lottery.pending_items.copy(),
             "winners": [list(item) for item in lottery.winners],
             "min_level": lottery.min_level,
-            "titles": lottery.titles,
+            "titles": lottery.titles.copy(),
             "threshold_all": lottery.threshold_all,
             "expire_at": lottery.expire_at,
             "target_count": lottery.target_count,

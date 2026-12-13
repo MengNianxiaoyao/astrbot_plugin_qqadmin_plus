@@ -27,13 +27,14 @@ class SpamDetector:
         self.cfg = config
         self.db = db
         # 不用 maxlen 固定，按 SPAM_COUNT 手动裁剪，便于调整阈值后立即生效
-        self.msg_timestamps: dict[str, dict[str, deque[float]]] = {}
-        self.last_banned_time: dict[str, dict[str, float]] = {}
-        self._last_sweep: dict[str, float] = {}
+        self.msg_timestamps: dict[tuple[str, str], dict[str, deque[float]]] = {}
+        self.last_banned_time: dict[tuple[str, str], dict[str, float]] = {}
+        self._last_sweep: dict[tuple[str, str], float] = {}
 
     async def spamming_ban(self, event: AiocqhttpMessageEvent):
         """刷屏禁言"""
         group_id = event.get_group_id()
+        key = (event.get_self_id(), group_id)
         sender_id = str(event.get_sender_id())
         snapshot = self.db.get_group_snapshot(group_id, account=event.get_self_id())
         ban_time = snapshot.get("spamming_ban_time", 0)
@@ -43,11 +44,11 @@ class SpamDetector:
             return
 
         now = time.time()
-        group_banned = self.last_banned_time.setdefault(group_id, {})
+        group_banned = self.last_banned_time.setdefault(key, {})
         if now - group_banned.get(sender_id, 0) < ban_time:
             return
 
-        group_times = self.msg_timestamps.setdefault(group_id, {})
+        group_times = self.msg_timestamps.setdefault(key, {})
         timestamps = group_times.setdefault(sender_id, deque())
         timestamps.append(now)
         count = SPAM_COUNT
@@ -74,31 +75,31 @@ class SpamDetector:
                     logger.error(f"bot在群{group_id}权限不足，禁言失败")
                 timestamps.clear()
 
-        self._sweep(group_id, ban_time, now)
+        self._sweep(key, ban_time, now)
 
-    def _sweep(self, group_id: str, ban_time: int, now: float):
+    def _sweep(self, key: tuple[str, str], ban_time: int, now: float):
         """定期清理长期不活跃用户，避免按用户/群无限累积状态。"""
-        if now - self._last_sweep.get(group_id, 0) < _SWEEP_INTERVAL:
+        if now - self._last_sweep.get(key, 0) < _SWEEP_INTERVAL:
             return
-        self._last_sweep[group_id] = now
+        self._last_sweep[key] = now
         idle_limit = max(ban_time, 3600)
         cutoff = now - idle_limit
 
-        group_times = self.msg_timestamps.get(group_id)
+        group_times = self.msg_timestamps.get(key)
         if group_times:
             for uid, stamps in list(group_times.items()):
                 if not stamps or stamps[-1] < cutoff:
                     group_times.pop(uid, None)
             if not group_times:
-                self.msg_timestamps.pop(group_id, None)
+                self.msg_timestamps.pop(key, None)
 
-        group_banned = self.last_banned_time.get(group_id)
+        group_banned = self.last_banned_time.get(key)
         if group_banned:
             for uid, banned_at in list(group_banned.items()):
                 if banned_at < cutoff:
                     group_banned.pop(uid, None)
             if not group_banned:
-                self.last_banned_time.pop(group_id, None)
+                self.last_banned_time.pop(key, None)
 
-        if group_id not in self.msg_timestamps and group_id not in self.last_banned_time:
-            self._last_sweep.pop(group_id, None)
+        if key not in self.msg_timestamps and key not in self.last_banned_time:
+            self._last_sweep.pop(key, None)
