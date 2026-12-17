@@ -10,7 +10,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
 
-from ...utils import BackgroundTasks
+from ...utils import BackgroundTasks, send_group_text
 from .models import MAX_HISTORY, Lottery, finished_reason, instant_chance
 from .parse import clock_label
 from .render import result_lines, summary_lines
@@ -337,6 +337,6 @@ class LotteryEngine:
             return
         for gid in remaining:
             try:
-                await client.send_group_msg(group_id=int(gid), message=text)
+                await send_group_text(client, gid, text)
             except Exception as e:
                 logger.warning(f"抽奖通知发送失败({gid}): {e}")

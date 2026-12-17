@@ -21,6 +21,17 @@ class NoticeHandle:
     def __init__(self, config: PluginConfig):
         self.cfg = config
 
+    @staticmethod
+    async def _call_first(client, actions: tuple[str, ...], **payload):
+        """按顺序尝试扩展接口名（下划线/不带下划线），返回 (data, 最后异常)。"""
+        last_error: Exception | None = None
+        for action in actions:
+            try:
+                return await client.call_action(action, **payload), None
+            except Exception as e:
+                last_error = e
+        return None, last_error
+
     async def send_group_notice(
         self,
         event: AiocqhttpMessageEvent,
@@ -64,15 +75,10 @@ class NoticeHandle:
         if image_path:
             payload["image"] = str(image_path)
 
-        last_error: Exception | None = None
         # go-cqhttp / NapCat 用带下划线的扩展接口名；部分实现只提供不带下划线的版本
-        for action in ("_send_group_notice", "send_group_notice"):
-            try:
-                await event.bot.call_action(action, **payload)
-                last_error = None
-                break
-            except Exception as e:
-                last_error = e
+        _, last_error = await self._call_first(
+            event.bot, ("_send_group_notice", "send_group_notice"), **payload
+        )
         if last_error is not None:
             logger.warning(f"发布群公告失败: {last_error}")
             return f"群公告发布失败：{last_error}"
@@ -109,15 +115,9 @@ class NoticeHandle:
 
     async def get_group_notice(self, event: AiocqhttpMessageEvent):
         """查看群公告"""
-        notices = None
-        last_error: Exception | None = None
-        for action in ("_get_group_notice", "get_group_notice"):
-            try:
-                notices = await event.bot.call_action(action, group_id=int(event.get_group_id()))
-                last_error = None
-                break
-            except Exception as e:
-                last_error = e
+        notices, last_error = await self._call_first(
+            event.bot, ("_get_group_notice", "get_group_notice"), group_id=int(event.get_group_id())
+        )
         if last_error is not None:
             logger.warning(f"获取群公告失败: {last_error}")
             return "获取群公告失败"

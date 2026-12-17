@@ -23,7 +23,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
 )
 
 from ..data import QQAdminDB
-from ..utils import extract_list, get_group_member, load_json, safe_int, save_json_atomic
+from ..utils import get_group_info, get_group_list, get_group_member, load_json, safe_int, save_json_atomic
 from .normalize import (
     build_fallback_group,
     format_error,
@@ -428,15 +428,11 @@ class QQGroupInfoCache:
         """用该账号的连接拉取群列表，返回 (群条目, 错误信息)。"""
         label = f"bot {account}"
         try:
-            result = await self._call_action(client, "get_group_list")
+            return await get_group_list(client, timeout_secs=API_TIMEOUT_SECONDS, no_cache=True), None
         except Exception as exc:
             formatted = format_error(exc)
             logger.warning("Failed to load QQ group list via %s: %s", label, formatted)
             return [], f"{label}: {formatted}"
-        if not isinstance(result, list):
-            logger.warning("QQ group list via %s returned unexpected result: %s", label, repr(result)[:500])
-            return [], f"{label}：接口返回异常"
-        return extract_list(result), None
 
     def _add_db_fallbacks(
         self,
@@ -533,12 +529,8 @@ class QQGroupInfoCache:
             client = await self.client_for(account)
         if client is None:
             return None
-        try:
-            result = await self._call_action(client, "get_group_info", group_id=int(group_id))
-        except Exception as exc:
-            logger.debug("Failed to fetch QQ group detail for %s via bot %s: %s", group_id, account, format_error(exc))
-            return None
-        return self._parse_group_detail(result)
+        info = await get_group_info(client, group_id, timeout_secs=API_TIMEOUT_SECONDS)
+        return self._parse_group_detail(info)
 
     async def _hydrate_bot_roles(self, account: str, state: _AccountState, force: bool = False) -> None:
         async with state.role_lock:
@@ -573,19 +565,10 @@ class QQGroupInfoCache:
         client = await self.client_for(account)
         if client is None:
             return "unknown"
-        info = await get_group_member(client, group_id, account, timeout_secs=API_TIMEOUT_SECONDS, no_cache=True)
+        info = await get_group_member(client, group_id, account)
         return self._parse_bot_role(info) or "unknown"
 
     # ---------- 并发原语 ----------
-
-    @staticmethod
-    async def _call_with_timeout(coro: Any) -> Any:
-        """给 OneBot 调用加超时封顶，超时抛 TimeoutError 由调用处按失败处理。"""
-        return await asyncio.wait_for(coro, timeout=API_TIMEOUT_SECONDS)
-
-    @classmethod
-    async def _call_action(cls, client: Any, action: str, **kwargs: Any) -> Any:
-        return await cls._call_with_timeout(client.call_action(action, **kwargs))
 
     @staticmethod
     async def _gather_limited(coroutines: Any, limit: int = HYDRATE_CONCURRENCY) -> list[Any]:

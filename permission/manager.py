@@ -50,7 +50,7 @@ class PermissionManager:
         cached = self._perm_cache.get(cache_key)
         if cached is not None:
             return cached
-        info = await get_group_member(event.bot, group_id, user_id, timeout_secs=10, no_cache=True)
+        info = await get_group_member(event.bot, group_id, user_id)
         role = info.get("role", "unknown")
         match role:
             case "owner":

@@ -41,12 +41,11 @@ class RecallHandle:
 
             # message_seq / reverse_order 在 go-cqhttp 与 NapCat 上兼容性不一致；
             # 不传 message_seq 即取最近消息，顺序对“按发送者筛选撤回”没有影响。
-            payloads = {
-                "group_id": int(event.get_group_id()),
-                "count": count,
-            }
             try:
-                result = await client.call_action("get_group_msg_history", **payloads)
+                result = await asyncio.wait_for(
+                    client.get_group_msg_history(group_id=int(event.get_group_id()), count=count),
+                    timeout_secs=10,
+                )
             except Exception as e:
                 logger.warning(f"获取群聊消息记录失败: {e}")
                 return "获取群聊消息记录失败"

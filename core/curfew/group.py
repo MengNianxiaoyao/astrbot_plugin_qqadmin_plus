@@ -10,7 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from astrbot.api import logger
 
-from ...utils import parse_clock
+from ...utils import parse_clock, send_group_text
 
 
 def _hhmm(value: str) -> tuple[int, int]:
@@ -85,7 +85,7 @@ class GroupCurfew:
         await self._notify_status_change()
         if notice:
             try:
-                await self.bot.send_group_msg(group_id=int(self.group_id), message=notice)
+                await send_group_text(self.bot, self.group_id, notice)
             except Exception as e:
                 logger.warning(f"群 {self.group_id} 宵禁通知发送失败: {e}")
         logger.info(f"群 {self.group_id} 已{'开启' if enable else '解除'}全体禁言")

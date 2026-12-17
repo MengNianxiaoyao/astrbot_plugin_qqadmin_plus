@@ -13,7 +13,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
 
-from ...utils import extract_list, send_lines
+from ...utils import get_group_list, send_lines
 from .engine import LotteryConflictError
 from .models import MAX_COPIES, MAX_GROUPS, MAX_PARTICIPANTS, WIZARD_TIMEOUT
 from .parse import (
@@ -245,13 +245,13 @@ class LotteryWizard:
     async def _fetch_joined_groups(self, event: AiocqhttpMessageEvent) -> list[tuple[str, str]] | None:
         """拉取本 Bot 已加入的群；失败返回 None。"""
         try:
-            raw = await event.bot.get_group_list() or []
+            items = await get_group_list(event.bot)
         except Exception as e:
             logger.warning(f"抽奖获取群列表失败: {e}")
             return None
 
         names: dict[str, str] = {}
-        for item in extract_list(raw):
+        for item in items:
             gid = str(item.get("group_id") or "")
             if not gid.isdigit():
                 continue

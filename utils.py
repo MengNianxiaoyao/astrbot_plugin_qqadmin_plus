@@ -1,7 +1,7 @@
 """共享小工具：JSON 原子读写、群成员/昵称、分片发送、At/引用解析、名单与 CQ 码解析。
 
 - safe_int / load_json / save_json_atomic：跨模块统一的转换与文件 IO。
-- get_group_member / get_nickname：群资料带超时，昵称自动降级陌生人资料。
+- get_group_* / get_stranger_info / get_nickname：群资料与成员查询带超时，查不到或占位对象返回空值，昵称自动降级陌生人资料。
 - send_lines：按行分片发送，一行内容不会按字数截断。
 - get_ats 排除 Bot 自身；parse_bool 认“开/关/on/off/1/0”等，非法回 default。
 - extract_list / extract_dicts：从 aiocqhttp 已解包的 OneBot data 中取值。
@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from aiocqhttp import MessageSegment
 from aiohttp import ClientSession
 from astrbot.api import logger
 from astrbot.api.message_components import At, Image, Plain, Reply
@@ -74,23 +75,113 @@ async def get_group_member(
     group_id: str | int | None,
     user_id: str | int | None,
     timeout_secs: float = 10.0,
-    no_cache: bool = False,
 ) -> dict:
-    """取群成员资料；超时或接口失败返回空 dict。"""
+    """取群成员资料；超时、接口失败或不在群内时返回空 dict。
+
+    部分框架对非群成员不报错，返回 nickname/card 为空、时间为 0 的占位对象；
+    这类结果按“未查到成员”处理，避免误判用户已在群里。
+    各调用点用途：
+    - `utils.get_nickname`：取群名片/昵称（失败降级 `get_stranger_info`）。
+    - `permission.manager`、`group_cache._fetch_bot_role`：取成员 `role`。
+    - `lottery`：取成员 `level`、`title` 做参与门槛。
+    - `core.join.review`：只判断是否在群（多群探测、待审对账）。
+    统一走实现默认缓存（部分框架强制刷新会全量拉群成员）、超时与占位对象判断都在此处完成。
+    """
     gid = str(group_id or "")
     uid = str(user_id or "")
     if client is None or not gid.isdigit() or not uid.isdigit():
         return {}
     try:
-        kwargs = {"no_cache": True} if no_cache else {}
         info = await asyncio.wait_for(
-            client.get_group_member_info(group_id=int(gid), user_id=int(uid), **kwargs),
+            client.get_group_member_info(group_id=int(gid), user_id=int(uid)),
             timeout_secs,
         )
     except Exception as e:
         logger.debug(f"获取群成员资料失败({gid}/{uid}): {e}")
         return {}
-    return info or {}
+    if not isinstance(info, dict):
+        return {}
+    has_name = any(str(info.get(key) or "").strip() for key in ("nickname", "card", "title"))
+    has_time = any((safe_int(info.get(key), 0) or 0) > 0 for key in ("join_time", "last_sent_time"))
+    return info if has_name or has_time else {}
+
+
+async def get_group_list(
+    client: Any,
+    timeout_secs: float = 10.0,
+    no_cache: bool = False,
+) -> list[dict]:
+    """取 Bot 已加入的群列表；超时/失败/返回非列表抛异常，由调用方处理。"""
+    if client is None:
+        return []
+    kwargs = {"no_cache": True} if no_cache else {}
+    result = await asyncio.wait_for(client.get_group_list(**kwargs), timeout_secs)
+    if not isinstance(result, list):
+        raise ValueError(f"get_group_list 返回异常: {type(result).__name__}")
+    return extract_list(result)
+
+
+async def get_group_member_list(
+    client: Any,
+    group_id: str | int | None,
+    timeout_secs: float = 10.0,
+) -> list[dict]:
+    """取群成员列表；超时/失败抛异常，由调用方处理。"""
+    gid = str(group_id or "")
+    if client is None or not gid.isdigit():
+        return []
+    result = await asyncio.wait_for(client.get_group_member_list(group_id=int(gid)), timeout_secs)
+    return extract_list(result)
+
+
+async def get_group_info(
+    client: Any,
+    group_id: str | int | None,
+    timeout_secs: float = 10.0,
+    no_cache: bool = False,
+) -> dict:
+    """取群信息；超时、失败或只返回全空占位对象时返回空 dict。"""
+    gid = str(group_id or "")
+    if client is None or not gid.isdigit():
+        return {}
+    kwargs = {"no_cache": True} if no_cache else {}
+    try:
+        info = await asyncio.wait_for(
+            client.get_group_info(group_id=int(gid), **kwargs),
+            timeout_secs,
+        )
+    except Exception as e:
+        logger.debug(f"获取群信息失败({gid}): {e}")
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    has_name = bool(str(info.get("group_name") or "").strip())
+    has_count = any((safe_int(info.get(key), 0) or 0) > 0 for key in ("member_count", "max_member_count"))
+    return info if has_name or has_count else {}
+
+
+async def get_stranger_info(
+    client: Any,
+    user_id: str | int | None,
+    timeout_secs: float = 10.0,
+) -> dict:
+    """取陌生人资料；超时、接口失败或只返回空占位对象时返回空 dict。
+
+    部分框架查不到资料时同样不报错，而是返回 nickname 为空的默认对象。
+    """
+    uid = str(user_id or "")
+    if client is None or not uid.isdigit():
+        return {}
+    try:
+        info = await asyncio.wait_for(client.get_stranger_info(user_id=int(uid)), timeout_secs)
+    except Exception as e:
+        logger.debug(f"获取陌生人资料失败({uid}): {e}")
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    if not str(info.get("nickname") or info.get("nick") or "").strip():
+        return {}
+    return info
 
 
 async def get_nickname(
@@ -110,10 +201,7 @@ async def get_nickname(
 
     # 群资料没拿到就降级到陌生人资料
     if not info:
-        try:
-            info = await asyncio.wait_for(client.get_stranger_info(user_id=uid), timeout_secs) or {}
-        except Exception:
-            return str(uid)
+        info = await get_stranger_info(client, uid, timeout_secs=timeout_secs)
 
     # 依次取群名片、QQ 昵称、通用 nick，兜底数字 UID
     return info.get("card") or info.get("nickname") or info.get("nick") or str(uid)
@@ -139,6 +227,34 @@ async def send_lines(
     """主动发送场景直接发群；命令回执请用 chunk_lines 返回给入口 yield。"""
     for text in chunk_lines(title, lines, chunk_size):
         await event.send(event.plain_result(text))
+
+
+async def send_group_text(
+    client: Any,
+    group_id: str | int,
+    text: str,
+    timeout_secs: float = 10.0,
+) -> str | None:
+    """发送群纯文本（段格式，不解析 CQ 码），返回消息 ID；失败抛异常。"""
+    result = await asyncio.wait_for(
+        client.send_group_msg(group_id=int(group_id), message=MessageSegment.text(str(text))),
+        timeout_secs,
+    )
+    return extract_message_id(result)
+
+
+async def send_private_text(
+    client: Any,
+    user_id: str | int,
+    text: str,
+    timeout_secs: float = 10.0,
+) -> str | None:
+    """发送私聊纯文本（段格式，不解析 CQ 码），返回消息 ID；失败抛异常。"""
+    result = await asyncio.wait_for(
+        client.send_private_msg(user_id=int(user_id), message=MessageSegment.text(str(text))),
+        timeout_secs,
+    )
+    return extract_message_id(result)
 
 
 def resolve_allow_ids(config: dict, global_list, account: str) -> list:
@@ -234,7 +350,7 @@ async def _resolve_plain_at_ids(event: AiocqhttpMessageEvent) -> list[str]:
     if "@" not in text or not str(gid).isdigit():
         return []
     try:
-        members = extract_list(await event.bot.get_group_member_list(group_id=int(gid)))
+        members = await get_group_member_list(event.bot, gid)
     except Exception as e:
         logger.debug(f"纯文本 @ 解析获取群成员失败({gid}): {e}")
         return []

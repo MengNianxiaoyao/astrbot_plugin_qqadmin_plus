@@ -6,6 +6,7 @@ from astrbot.api import logger
 from ...data import QQAdminDB, QQAdminGlobalList
 from ...utils import (
     TTLCache,
+    get_group_info,
     get_group_member,
     resolve_allow_ids,
     resolve_block_ids,
@@ -44,14 +45,7 @@ class JoinReviewer:
     async def _group_counts(self, gid: str, client=None) -> tuple[int, int] | None:
         """群（现有人数, 上限）。必须实时直查 OneBot 接口，不用群缓存（待审核名额差一两人都不能错）。
         拿不到有效人数时返回 None（调用方按放行处理）。"""
-
-        if client is None:
-            return None
-        try:
-            info = await client.get_group_info(group_id=int(gid), no_cache=True) or {}
-        except Exception as e:
-            logger.debug(f"获取群 {gid} 人数失败，跳过满群检查: {e}")
-            return None
+        info = await get_group_info(client, gid, no_cache=True)
         member_count = safe_int(info.get("member_count"), 0)
         max_count = safe_int(info.get("max_member_count"), 0)
         return (member_count, max_count) if member_count > 0 and max_count > 0 else None
@@ -73,8 +67,7 @@ class JoinReviewer:
 
         async def _is_member(uid: str) -> str | None:
             async with semaphore:
-                info = await get_group_member(client, gid, uid, timeout_secs=10, no_cache=True)
-            return uid if info else None
+                return uid if await get_group_member(client, gid, uid) else None
 
         cleared = 0
         for uid in await asyncio.gather(*[_is_member(u) for u in uids]):
@@ -114,9 +107,9 @@ class JoinReviewer:
             ngid, name = item
             # 单次探测超时封顶：部分 OneBot 实现在查询非成员时可能无响应
             async with semaphore:
-                info = await get_group_member(client, ngid, uid, timeout_secs=10, no_cache=True)
+                in_group = bool(await get_group_member(client, ngid, uid))
             # 探测失败按“不在该群”处理，不阻断正常审核
-            return name if info else None
+            return name if in_group else None
 
         # 并发探测但限流；找到第一个就取消剩余请求，群多时不至于一直等最慢的
         result: str | None = None

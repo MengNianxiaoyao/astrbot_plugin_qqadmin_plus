@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 
-from aiocqhttp import CQHttp, MessageSegment
+from aiocqhttp import CQHttp
 from astrbot.api import logger
 from astrbot.api.message_components import Plain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
@@ -10,11 +10,13 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 from ...config import PluginConfig
 from ...data import QQAdminDB, QQAdminGlobalList
 from ...utils import (
-    extract_message_id,
     get_nickname,
+    get_stranger_info,
     parse_cq_to_chain,
     resolve_allow_ids,
     safe_int,
+    send_group_text,
+    send_private_text,
 )
 from .review import JoinReviewer
 from .state import JoinState
@@ -54,8 +56,7 @@ class JoinEvents:
         """向bot管理员私聊发送消息，逐条返回消息ID以便立即登记。"""
         for admin_id in self.cfg.admins_id:
             try:
-                result = await client.send_private_msg(user_id=int(admin_id), message=MessageSegment.text(message))
-                mid = extract_message_id(result)
+                mid = await send_private_text(client, admin_id, message)
                 if mid:
                     yield mid
             except Exception as e:
@@ -100,13 +101,11 @@ class JoinEvents:
         # 登记本次申请，用于多群同时申请判定
         group_name = await self._get_group_name(gid, account)
         self.state.register_application(uid, gid, flag, group_name, account)
-        try:
-            info = await client.get_stranger_info(user_id=int(uid)) or {}
-        except Exception as e:
-            logger.warning(f"获取申请人 {uid} 资料失败，转人工审核: {e}")
-            info = {}
+        info = await get_stranger_info(client, uid)
         nickname = info.get("nickname") or "未知昵称"
-        level = None if info.get("isHideQQLevel") else safe_int(info.get("qqLevel") or info.get("level"), None)
+        level = None if info.get("isHideQQLevel") else safe_int(
+            info.get("qqLevel") or info.get("qq_level") or info.get("level"), None
+        )
 
         # 判断是否通过（满群时直接拒绝，白名单也不放行）
         approve, reason, code = await self.reviewer.should_approve(gid, uid, account, comment, level, client=client)
@@ -172,8 +171,7 @@ class JoinEvents:
         else:
             # event.send() 固定返回 None，拿不到 message_id；这里直接调 OneBot 接口取回执。
             try:
-                result = await client.send_group_msg(group_id=int(gid), message=MessageSegment.text(notice))
-                mid = extract_message_id(result)
+                mid = await send_group_text(client, gid, notice)
                 # 只补充仍待审批的申请，避免慢回执复活已处理记录。
                 if mid and pending_info and f"{account}:{flag}" in self.state.pending:
                     self.state.track_pending(mid, **pending_info)

@@ -3,7 +3,6 @@
 import asyncio
 import time
 
-from aiocqhttp import MessageSegment
 from astrbot.api import logger
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
@@ -13,7 +12,7 @@ from ...config import PluginConfig
 from ...data import QQAdminDB
 from ...permission.levels import PermLevel
 from ...permission.manager import PermissionManager
-from ...utils import get_nickname, resolve_target_ids, safe_int
+from ...utils import get_nickname, resolve_target_ids, safe_int, send_group_text
 
 
 class VoteSession:
@@ -81,20 +80,11 @@ class VoteSession:
                     await self._punish(bot_client, gid_int, record)
                 except Exception:
                     logger.error(f"bot在群{group_id}权限不足，{action}失败")
-                    await bot_client.send_group_msg(
-                        group_id=gid_int,
-                        message=MessageSegment.text(f"投票通过，但{action}{nickname2}失败（权限不足）"),
-                    )
+                    await send_group_text(bot_client, gid_int, f"投票通过，但{action}{nickname2}失败（权限不足）")
                 else:
-                    await bot_client.send_group_msg(
-                        group_id=gid_int,
-                        message=MessageSegment.text(f"投票时间到！已{action}{nickname2}"),
-                    )
+                    await send_group_text(bot_client, gid_int, f"投票时间到！已{action}{nickname2}")
             else:
-                await bot_client.send_group_msg(
-                    group_id=gid_int,
-                    message=MessageSegment.text(f"投票时间到！{action}被否决，{nickname2}安全了"),
-                )
+                await send_group_text(bot_client, gid_int, f"投票时间到！{action}被否决，{nickname2}安全了")
         except Exception as e:
             logger.warning(f"群{group_id}投票结算通知发送失败: {e}")
         finally:
