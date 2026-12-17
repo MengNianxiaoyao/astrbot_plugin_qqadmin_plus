@@ -76,9 +76,7 @@ class NoticeHandle:
             payload["image"] = str(image_path)
 
         # go-cqhttp / NapCat 用带下划线的扩展接口名；部分实现只提供不带下划线的版本
-        _, last_error = await self._call_first(
-            event.bot, ("_send_group_notice", "send_group_notice"), **payload
-        )
+        _, last_error = await self._call_first(event.bot, ("_send_group_notice", "send_group_notice"), **payload)
         if last_error is not None:
             logger.warning(f"发布群公告失败: {last_error}")
             return f"群公告发布失败：{last_error}"

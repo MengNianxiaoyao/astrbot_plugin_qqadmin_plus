@@ -103,8 +103,10 @@ class JoinEvents:
         self.state.register_application(uid, gid, flag, group_name, account)
         info = await get_stranger_info(client, uid)
         nickname = info.get("nickname") or "未知昵称"
-        level = None if info.get("isHideQQLevel") else safe_int(
-            info.get("qqLevel") or info.get("qq_level") or info.get("level"), None
+        level = (
+            None
+            if info.get("isHideQQLevel")
+            else safe_int(info.get("qqLevel") or info.get("qq_level") or info.get("level"), None)
         )
 
         # 判断是否通过（满群时直接拒绝，白名单也不放行）
