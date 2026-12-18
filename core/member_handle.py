@@ -75,9 +75,7 @@ class MemberHandle:
 
     # ============================== 通用 ==============================
 
-    async def _fetch_members(
-        self, event: AiocqhttpMessageEvent, group_id: str, *, fresh: bool = False
-    ) -> list | None:
+    async def _fetch_members(self, event: AiocqhttpMessageEvent, group_id: str, *, fresh: bool = False) -> list | None:
         """取群成员列表；fresh 时刷新实现端缓存（不支持 no_cache 时退回普通查询），失败返回 None。"""
         options = ({"no_cache": True}, {}) if fresh else ({},)
         error: Exception | None = None
@@ -185,9 +183,7 @@ class MemberHandle:
         results = await asyncio.gather(*(kick(c) for c in candidates))
         return {c.user_id: err for c, err in zip(candidates, results, strict=True) if err}
 
-    async def _execute_cleanup(
-        self, event: AiocqhttpMessageEvent, group_id: str, candidates: list[_Candidate]
-    ) -> str:
+    async def _execute_cleanup(self, event: AiocqhttpMessageEvent, group_id: str, candidates: list[_Candidate]) -> str:
         """按最新成员表复核候选，限流踢人并重试，最后按成员表复核；返回回执文本。"""
         # 确认等待期间成员可能已离群或身份变更，踢前按最新成员表再筛一次
         members = await self._fetch_members(event, group_id, fresh=True)

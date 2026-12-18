@@ -576,10 +576,7 @@ class QQAdminPageService:
                 result = normalize_and_dedupe_strings(str(item) for item in items if str(item).strip())
                 # 带固定选项的列表（复选框组）只保留合法选项，防止脏数据
                 if options := schema.get("options"):
-                    allowed = {
-                        str(opt.get("value", "")) if isinstance(opt, dict) else str(opt)
-                        for opt in options
-                    }
+                    allowed = {str(opt.get("value", "")) if isinstance(opt, dict) else str(opt) for opt in options}
                     result = [item for item in result if item in allowed]
                 return result
             case _:

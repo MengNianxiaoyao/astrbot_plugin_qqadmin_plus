@@ -24,7 +24,6 @@ from ..data import QQAdminDB
 from ..utils import TTLCache, get_group_member, get_nickname, resolve_target_ids
 from .levels import PermLevel, evaluate_perm
 
-
 _ROLE_TO_LEVEL: dict[str, PermLevel] = {
     "owner": PermLevel.OWNER,
     "admin": PermLevel.ADMIN,

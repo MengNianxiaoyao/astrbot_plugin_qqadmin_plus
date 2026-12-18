@@ -55,7 +55,11 @@ class JoinReviewer:
         探测失败按“不在群里”处理，只清确定已进群的。返回清除条数。"""
         if client is None:
             return 0
-        uids = list(dict.fromkeys(uid for _, r in self.state.fresh_entries(gid, account, ttl=ttl) if (uid := str(r.get("uid") or ""))))
+        uids = list(
+            dict.fromkeys(
+                uid for _, r in self.state.fresh_entries(gid, account, ttl=ttl) if (uid := str(r.get("uid") or ""))
+            )
+        )
         if not uids:
             return 0
 

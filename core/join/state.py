@@ -91,7 +91,9 @@ class JoinState:
         """清除指定账号下同 flag 的全部待审批登记。"""
         return self.drop_pending(lambda _k, r: r["flag"] == flag and r.get("account", "") == account)
 
-    def drop_pending_by_users(self, gid: str, uids: set[str], account: str = "", *, include_legacy: bool = False) -> int:
+    def drop_pending_by_users(
+        self, gid: str, uids: set[str], account: str = "", *, include_legacy: bool = False
+    ) -> int:
         """批量清除指定群下多个用户的待审批登记（单次落盘）。"""
         if not uids:
             return 0

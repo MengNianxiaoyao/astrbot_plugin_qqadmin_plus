@@ -191,7 +191,10 @@ class FileHandle:
     async def _save_temp_file(self, event: AiocqhttpMessageEvent, file_name: str) -> Path | None:
         """获取文件URL并下载，返回保存路径"""
         reply_seg = next((item for item in event.message_obj.message if isinstance(item, Reply)), None)
-        seg = next((item for item in (reply_seg.chain or [] if reply_seg else []) if isinstance(item, File | Image | Video)), None)
+        seg = next(
+            (item for item in (reply_seg.chain or [] if reply_seg else []) if isinstance(item, File | Image | Video)),
+            None,
+        )
         url = (getattr(seg, "url", None) or getattr(seg, "file", None)) if seg else None
         if not url:
             return None

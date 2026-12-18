@@ -333,7 +333,11 @@ def get_replyer_id(event: AiocqhttpMessageEvent) -> str | None:
     """获取被引用消息发送者的id（排除机器人自己）"""
     self_id = str(event.get_self_id())
     return next(
-        (str(seg.sender_id) for seg in event.get_messages() if isinstance(seg, Reply) and seg.sender_id and str(seg.sender_id) != self_id),
+        (
+            str(seg.sender_id)
+            for seg in event.get_messages()
+            if isinstance(seg, Reply) and seg.sender_id and str(seg.sender_id) != self_id
+        ),
         None,
     )
 
