@@ -125,12 +125,14 @@ async def get_group_member_list(
     client: Any,
     group_id: str | int | None,
     timeout_secs: float = 10.0,
+    no_cache: bool = False,
 ) -> list[dict]:
     """取群成员列表；超时/失败抛异常，由调用方处理。"""
     gid = str(group_id or "")
     if client is None or not gid.isdigit():
         return []
-    result = await asyncio.wait_for(client.get_group_member_list(group_id=int(gid)), timeout_secs)
+    kwargs = {"no_cache": True} if no_cache else {}
+    result = await asyncio.wait_for(client.get_group_member_list(group_id=int(gid), **kwargs), timeout_secs)
     return extract_list(result)
 
 

@@ -1,8 +1,8 @@
-"""群友管理：信息展示（按行分片）与清理群友。
+"""群友管理：群友信息展示（按行分片）与清理群友。
 
-清理流程：按“活跃时间（从未发言时取入群时间） + 等级”筛候选 → 白名单跳过 → 分片文本确认 →
-session_waiter 等“确认清理/取消清理” → 限流并发踢人。
-同一群同一时刻只允许一个清理任务（群级互斥锁），避免多个管理员重复踢同一批人。
+清理流程：强制刷新群成员 → 按“活跃时间（从未发言时取入群时间） + 等级”筛候选 →
+白名单跳过 → 分片文本确认 → 踢前按最新成员表复核 → 限流并发踢人（失败重试）→
+按成员表复核结果并回执。同一群同一时刻只允许一个清理任务（群级互斥锁）。
 """
 
 import asyncio
@@ -19,7 +19,31 @@ from ..data import QQAdminDB, QQAdminGlobalList
 from ..utils import chunk_lines, format_time, get_group_member_list, resolve_allow_ids, safe_int, send_lines
 
 # 确认清理阶段并发踢人的最大并发数
-KICK_CONCURRENCY = 8
+KICK_CONCURRENCY = 4
+# 踢人失败后的重试次数与每次重试前等待的秒数
+KICK_RETRIES = 2
+KICK_RETRY_DELAY = 1.0
+# 单次踢人接口超时封顶（秒）
+KICK_TIMEOUT = 10.0
+# 回执中最多列出的失败成员数
+MAX_FAILURE_LINES = 10
+
+
+def _short_error(text: str, limit: int = 60) -> str:
+    """把接口错误压成一行并截断，避免回执被长堆栈刷屏。"""
+    text = " ".join(str(text).split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def _is_cleanable(member: dict, self_id: str = "") -> bool:
+    """是否可被清理的普通群成员：排除自身、机器人和群主/管理员。"""
+    uid = str(member.get("user_id", ""))
+    return (
+        bool(uid)
+        and uid != self_id
+        and not member.get("is_robot")
+        and str(member.get("role", "")).lower() not in {"owner", "admin"}
+    )
 
 
 def _last_active_text(last_sent: int, now_ts: int) -> str:
@@ -46,13 +70,22 @@ class MemberHandle:
 
     # ============================== 通用 ==============================
 
-    async def _fetch_members(self, event: AiocqhttpMessageEvent, group_id: str) -> tuple[list | None, str]:
-        """拉取群成员列表，失败时返回错误文案由调用方决定发送还是回执"""
-        try:
-            return await get_group_member_list(event.bot, group_id), ""
-        except Exception as e:
-            logger.error(f"获取群成员列表失败：{e}")
-            return None, f"获取群成员信息失败：{e}"
+    async def _fetch_members(
+        self, event: AiocqhttpMessageEvent, group_id: str, *, fresh: bool = False
+    ) -> list | None:
+        """取群成员列表；fresh 时刷新实现端缓存（不支持 no_cache 时退回普通查询），失败返回 None。"""
+        options = ({"no_cache": True}, {}) if fresh else ({},)
+        for kwargs in options:
+            try:
+                return await get_group_member_list(event.bot, group_id, **kwargs)
+            except Exception as e:
+                error = e
+        logger.error(f"获取群成员列表失败：{error}")
+        return None
+
+    @staticmethod
+    def _eligible_ids(members: list, self_id: str = "") -> set[str]:
+        return {str(m.get("user_id", "")) for m in members if _is_cleanable(m, self_id)}
 
     def _get_clear_lock(self, group_id: str) -> asyncio.Lock:
         """取本群清理任务的互斥锁（按群隔离，惰性创建）"""
@@ -69,14 +102,14 @@ class MemberHandle:
 
     async def get_group_member_list(self, event: AiocqhttpMessageEvent) -> list[str]:
         """查看群友信息，按行分片返回文本。"""
-        members, error = await self._fetch_members(event, event.get_group_id())
+        members = await self._fetch_members(event, event.get_group_id())
         if members is None:
-            return [error]
+            return ["获取群成员信息失败，请稍后重试"]
         if not members:
             return ["群内暂无成员数据"]
 
-        members = sorted(members, key=lambda m: safe_int(m.get("join_time")))
-        lines = [self._format_member_line(m) for m in members]
+        ordered = sorted(members, key=lambda m: safe_int(m.get("join_time")))
+        lines = [self._format_member_line(m) for m in ordered]
         return chunk_lines("进群时间：【等级】QQ-昵称", lines)
 
     # ============================== 清理群友 ==============================
@@ -85,17 +118,11 @@ class MemberHandle:
     def _collect_candidates(
         members: list, inactive_days: int, under_level: int, now_ts: int, self_id: str = ""
     ) -> list[_Candidate]:
-        """按活跃时间与等级筛出候选；从未发言时以入群时间为准，避免误清刚入群成员。
-
-        群主/管理员和 Bot 自身永远不会成为清理目标（即使接口返回的等级很低）。
-        """
+        """按活跃时间与等级筛出候选；从未发言时以入群时间为准，避免误清刚入群成员。"""
         threshold_ts = now_ts - inactive_days * 86400
         candidates: list[_Candidate] = []
         for member in members:
-            user_id = str(member.get("user_id", ""))
-            if not user_id or user_id == self_id:
-                continue
-            if str(member.get("role", "")).lower() in {"owner", "admin"}:
+            if not _is_cleanable(member, self_id):
                 continue
             last_sent = safe_int(member.get("last_sent_time"))
             active_ts = last_sent if last_sent > 0 else safe_int(member.get("join_time"))
@@ -105,7 +132,7 @@ class MemberHandle:
                     _Candidate(
                         active_ts=active_ts,
                         level=level,
-                        user_id=user_id,
+                        user_id=str(member.get("user_id", "")),
                         nickname=member.get("card") or member.get("nickname") or "（无昵称）",
                         active_text=_last_active_text(last_sent, now_ts),
                     )
@@ -136,48 +163,94 @@ class MemberHandle:
             title += f"，已跳过 {skipped} 位白名单"
         return title + "。\n发送「确认清理」执行，或「取消清理」放弃："
 
-    async def _kick_one(
-        self, event: AiocqhttpMessageEvent, group_id: str, semaphore: asyncio.Semaphore, candidate: _Candidate
-    ) -> bool:
-        try:
-            async with semaphore:
-                await event.bot.set_group_kick(
-                    group_id=int(group_id), user_id=int(candidate.user_id), reject_add_request=False
-                )
-                return True
-        except Exception as e:
-            logger.error(f"踢出 {candidate.nickname}({candidate.user_id}) 失败：{e}")
-            return False
-
-    async def _kick_all(
+    async def _kick_batch(
         self, event: AiocqhttpMessageEvent, group_id: str, candidates: list[_Candidate]
-    ) -> tuple[int, int]:
-        """并发踢人，返回（成功数, 失败数）"""
+    ) -> dict[str, str]:
+        """并发踢一批成员；返回 {user_id: 最后错误}（成功的不在结果里）。"""
         semaphore = asyncio.Semaphore(KICK_CONCURRENCY)
-        results = await asyncio.gather(*[self._kick_one(event, group_id, semaphore, c) for c in candidates])
-        succeeded = sum(results)
-        return succeeded, len(results) - succeeded
+
+        async def kick(candidate: _Candidate) -> str | None:
+            try:
+                async with semaphore:
+                    await asyncio.wait_for(
+                        event.bot.set_group_kick(
+                            group_id=int(group_id),
+                            user_id=int(candidate.user_id),
+                            reject_add_request=False,
+                        ),
+                        timeout=KICK_TIMEOUT,
+                    )
+                return None
+            except Exception as e:
+                logger.warning(f"踢出 {candidate.nickname}({candidate.user_id}) 失败：{e}")
+                return str(e) or type(e).__name__
+
+        results = await asyncio.gather(*(kick(c) for c in candidates))
+        return {c.user_id: err for c, err in zip(candidates, results) if err}
+
+    async def _execute_cleanup(
+        self, event: AiocqhttpMessageEvent, group_id: str, candidates: list[_Candidate]
+    ) -> str:
+        """按最新成员表复核候选，限流踢人并重试，最后按成员表复核；返回回执文本。"""
+        # 确认等待期间成员可能已离群或身份变更，踢前按最新成员表再筛一次
+        members = await self._fetch_members(event, group_id, fresh=True)
+        eligible = self._eligible_ids(members, event.get_self_id()) if members is not None else None
+        targets = [c for c in candidates if eligible is None or c.user_id in eligible]
+        skipped = len(candidates) - len(targets)
+        if not targets:
+            return f"符合条件的 {skipped} 位群友已不在群或身份已变更，无需清理。"
+
+        await event.send(event.plain_result(f"正在执行清理（共 {len(targets)} 位），请稍候……"))
+        pending = {c.user_id: c for c in targets}
+        errors: dict[str, str] = {}
+        for attempt in range(KICK_RETRIES + 1):
+            if not pending:
+                break
+            if attempt:
+                await asyncio.sleep(KICK_RETRY_DELAY * attempt)
+                logger.info(f"群{group_id}重试踢出 {len(pending)} 位失败群友（第 {attempt} 次）")
+            errors = await self._kick_batch(event, group_id, list(pending.values()))
+            pending = {uid: c for uid, c in pending.items() if uid in errors}
+
+        if pending:
+            # 报错不代表未生效（请求超时或实现端假失败）：按最新成员表复核，已离群的算成功
+            members = await self._fetch_members(event, group_id, fresh=True)
+            if members is not None:
+                alive = {str(m.get("user_id", "")) for m in members}
+                pending = {uid: c for uid, c in pending.items() if uid in alive}
+
+        summary = f"清理完成：成功 {len(targets) - len(pending)} 位，失败 {len(pending)} 位。"
+        if skipped:
+            summary += f"另有 {skipped} 位已不在群或身份变更，已跳过。"
+        if not pending:
+            return summary
+
+        shown = list(pending.values())[:MAX_FAILURE_LINES]
+        lines = [summary]
+        lines += [
+            f"失败：{c.nickname}({c.user_id})：{_short_error(errors.get(c.user_id, '未知错误'))}" for c in shown
+        ]
+        if len(pending) > len(shown):
+            lines.append(f"…另有 {len(pending) - len(shown)} 位")
+        return "\n".join(lines)
 
     async def _confirm_and_kick(
         self, event: AiocqhttpMessageEvent, group_id: str, sender_id: str, candidates: list[_Candidate]
     ) -> None:
-        """等待“确认清理/取消清理”，确认后执行踢人并回执汇总"""
+        """等待“确认清理/取消清理”，确认后执行清理并回执。"""
 
         @session_waiter(timeout=60)  # type: ignore
         async def waiter(controller: SessionController, wait_event: AiocqhttpMessageEvent):
             if group_id != wait_event.get_group_id() or sender_id != wait_event.get_sender_id():
                 return
-            if wait_event.get_message_str() == "取消清理":
+            command = wait_event.get_message_str()
+            if command == "取消清理":
                 await wait_event.send(wait_event.plain_result("清理群友任务已取消"))
-                controller.stop()
+            elif command == "确认清理":
+                reply = await self._execute_cleanup(wait_event, group_id, candidates)
+                await wait_event.send(wait_event.plain_result(reply))
+            else:
                 return
-            if wait_event.get_message_str() != "确认清理":
-                return
-
-            await wait_event.send(wait_event.plain_result(f"正在执行清理（共 {len(candidates)} 位），请稍候……"))
-            succeeded, failed = await self._kick_all(wait_event, group_id, candidates)
-            summary = f"清理完成：成功 {succeeded} 位，失败 {failed} 位。"
-            await wait_event.send(wait_event.plain_result(summary))
             controller.stop()
 
         try:
@@ -185,7 +258,7 @@ class MemberHandle:
         except TimeoutError:
             await event.send(event.plain_result("等待超时！"))
         except Exception as e:
-            logger.error("清理群友任务出错: " + str(e))
+            logger.error(f"清理群友任务出错: {e}")
             await event.send(event.plain_result(f"清理群友任务出错：{e}"))
         finally:
             event.stop_event()
@@ -204,14 +277,14 @@ class MemberHandle:
             sender_id = event.get_sender_id()
             account = event.get_self_id()
             config = self.db.get_group_snapshot(group_id, account=account)
-            # AstrBot 命令参数可能以字符串传入，先归一化，非法值回退本群默认
+            # 命令参数可能以字符串传入，非法值回退本群默认
             inactive_days = safe_int(inactive_days, config.get("clear_inactive_days", 30))
             under_level = safe_int(under_level, config.get("clear_under_level", 10))
 
             await event.send(event.plain_result("正在获取群友信息，请稍候……"))
-            members, error = await self._fetch_members(event, group_id)
+            members = await self._fetch_members(event, group_id, fresh=True)
             if members is None:
-                await event.send(event.plain_result(error))
+                await event.send(event.plain_result("获取群成员信息失败，请稍后重试"))
                 return
 
             candidates = self._collect_candidates(
