@@ -20,7 +20,7 @@ MAX_TITLES = 10
 SAVE_DEBOUNCE = 1.0
 
 
-@dataclass
+@dataclass(slots=True)
 class Lottery:
     group_id: str
     groups: list[str]
@@ -72,18 +72,18 @@ def participant_total(lottery: Lottery) -> int:
 def finished_reason(lottery: Lottery, now: float | None = None) -> str | None:
     """开奖结束条件的唯一出口：返回结束原因，未结束返回 None。"""
     now = time.time() if now is None else now
-    if lottery.mode == "instant":
-        if len(lottery.winners) >= lottery.copies:
-            return "名额已抽完"
-        if lottery.max_participants and len(lottery.participants) >= lottery.max_participants:
-            return "参与人数已达上限"
-        if lottery.expire_at and lottery.expire_at <= now:
-            return "已到截止时间"
-        return None
-    if lottery.mode == "count":
-        if lottery.target_count and len(lottery.participants) >= lottery.target_count:
-            return lottery.label or "达到开奖人数"
-        return None
-    if lottery.mode == "time" and lottery.expire_at and lottery.expire_at <= now:
-        return "已到开奖时间"
+    match lottery.mode:
+        case "instant":
+            if len(lottery.winners) >= lottery.copies:
+                return "名额已抽完"
+            if lottery.max_participants and len(lottery.participants) >= lottery.max_participants:
+                return "参与人数已达上限"
+            if lottery.expire_at and lottery.expire_at <= now:
+                return "已到截止时间"
+        case "count":
+            if lottery.target_count and len(lottery.participants) >= lottery.target_count:
+                return lottery.label or "达到开奖人数"
+        case "time":
+            if lottery.expire_at and lottery.expire_at <= now:
+                return "已到开奖时间"
     return None

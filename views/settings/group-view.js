@@ -14,6 +14,13 @@ function groupDisplayName(group) {
   return group?.group_name || DEFAULT_GROUP_LABELS[group?.group_id] || `群 ${group?.group_id || ""}`;
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
 function buildGroupRoleBadge(group) {
   // 默认配置是模板，没有身份概念，不出徽标
   if (group?.is_default_group) {
@@ -25,18 +32,8 @@ function buildGroupRoleBadge(group) {
     return null;
   }
 
-  const badge = document.createElement("span");
-  badge.className = `group-role-badge ${role}`;
-
-  const icon = document.createElement("span");
-  icon.className = `group-role-icon ${role}`;
-  icon.textContent = meta.icon;
-  badge.appendChild(icon);
-
-  const text = document.createElement("span");
-  text.textContent = meta.text;
-  badge.appendChild(text);
-
+  const badge = el("span", `group-role-badge ${role}`);
+  badge.append(el("span", `group-role-icon ${role}`, meta.icon), el("span", "", meta.text));
   return badge;
 }
 
@@ -80,23 +77,16 @@ export function renderGroupCards({
     if (showSections) {
       const section = group.is_default_group ? "template" : "chat";
       if (section !== currentSection) {
-        const heading = document.createElement("div");
-        heading.className = "group-section-title";
-        heading.textContent = section === "template" ? "默认配置" : "群聊";
-        fragment.appendChild(heading);
+        fragment.appendChild(el("div", "group-section-title", section === "template" ? "默认配置" : "群聊"));
         currentSection = section;
       }
     }
 
-    const card = document.createElement("article");
-    card.className = "group-card";
+    const card = el("article", "group-card");
     card.dataset.groupId = String(group.group_id ?? "");
-    if (group.group_id === currentGroupId) {
-      card.classList.add("is-active");
-    }
+    card.classList.toggle("is-active", group.group_id === currentGroupId);
 
-    const avatar = document.createElement("img");
-    avatar.className = "group-card-avatar";
+    const avatar = el("img", "group-card-avatar");
     avatar.src = group.avatar || FALLBACK_AVATAR;
     // qlogo 挂了/群号无效时回退占位图，避免破图图标（只换一次，防止循环）
     avatar.onerror = () => {
@@ -107,49 +97,29 @@ export function renderGroupCards({
     avatar.alt = `${groupDisplayName(group)} 群头像`;
     avatar.loading = "lazy";
     avatar.decoding = "async";
-    card.appendChild(avatar);
 
-    const main = document.createElement("div");
-    main.className = "group-card-main";
-
-    const title = document.createElement("div");
-    title.className = "group-card-title";
-
-    const name = document.createElement("div");
-    name.className = "group-card-name";
-    name.textContent = groupDisplayName(group);
-    title.appendChild(name);
-
+    const title = el("div", "group-card-title");
+    title.appendChild(el("div", "group-card-name", groupDisplayName(group)));
     const roleBadge = buildGroupRoleBadge(group);
     if (roleBadge) {
       title.appendChild(roleBadge);
     }
 
-    main.appendChild(title);
+    const [idText, infoText] = group.is_account_default_group
+      ? ["本账号", "仅本账号使用"]
+      : group.is_default_group
+        ? ["全局", "所有账号共用"]
+        : [String(group.group_id), formatMemberText(group)];
 
-    const subline = document.createElement("div");
-    subline.className = "group-card-subline";
-    const idSpan = document.createElement("span");
-    idSpan.className = "group-card-id";
-    const infoSpan = document.createElement("span");
-    if (group.is_account_default_group) {
-      idSpan.textContent = "本账号";
-      infoSpan.textContent = "仅本账号使用";
-    } else if (group.is_default_group) {
-      idSpan.textContent = "全局";
-      infoSpan.textContent = "所有账号共用";
-    } else {
-      idSpan.textContent = String(group.group_id);
-      infoSpan.textContent = formatMemberText(group);
+    const subline = el("div", "group-card-subline");
+    subline.appendChild(el("span", "group-card-id", idText));
+    if (infoText) {
+      subline.appendChild(el("span", "", infoText));
     }
-    subline.appendChild(idSpan);
-    if (infoSpan.textContent) {
-      subline.appendChild(infoSpan);
-    }
-    main.appendChild(subline);
 
-    card.appendChild(main);
-
+    const main = el("div", "group-card-main");
+    main.append(title, subline);
+    card.append(avatar, main);
     fragment.appendChild(card);
   });
 

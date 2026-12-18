@@ -1,20 +1,19 @@
 """群公告：发布（纯文本/带图）与查看。图片先下载到本地再传 OneBot 接口。"""
 
 import asyncio
+import contextlib
 import textwrap
 import time
 from pathlib import Path
 
 from astrbot.api import logger
-from astrbot.api.message_components import Image
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
 from astrbot.core.utils.datetime_utils import generate_timestamp_id
-from astrbot.core.utils.quoted_message_parser import extract_quoted_message_images
 
 from ..config import PluginConfig
-from ..utils import download_file, format_time
+from ..utils import download_file, extract_event_image_urls, format_time, safe_int
 
 
 class NoticeHandle:
@@ -46,17 +45,13 @@ class NoticeHandle:
             return "未指定群公告内容"
 
         gid = event.get_group_id()
-        image_path = ""
+        image_path: Path | None = None
         if not image_url:
-            refs = await extract_quoted_message_images(event)
-            if not refs:
-                refs = [seg.url for seg in event.get_messages() if isinstance(seg, Image) and seg.url]
+            refs = await extract_event_image_urls(event)
             image_url = next((ref for ref in refs if ref.startswith(("http://", "https://"))), None)
         if image_url:
             if image_url.startswith(("http://", "https://")):
-                img_name = f"{gid}_{generate_timestamp_id()}.png"
-                temp_path = self.cfg.group_notice_dir / img_name
-
+                temp_path = self.cfg.group_notice_dir / f"{gid}_{generate_timestamp_id()}.png"
                 logger.debug(f"Group notice image temp path: {temp_path}")
                 image_path = await download_file(image_url, temp_path)
                 if not image_path:
@@ -68,10 +63,7 @@ class NoticeHandle:
                     return "图片获取失败"
                 image_path = local_path
 
-        payload = {
-            "group_id": int(gid),
-            "content": content,
-        }
+        payload: dict[str, int | str] = {"group_id": int(gid), "content": content}
         if image_path:
             payload["image"] = str(image_path)
 
@@ -82,11 +74,7 @@ class NoticeHandle:
             return f"群公告发布失败：{last_error}"
 
         if image_path:
-            # 清理 7 天前或超 50 张的旧图
-            try:
-                await self._cleanup_old_images()
-            except Exception:
-                pass
+            await self._cleanup_old_images()
         return "群公告已发布"
 
     async def _cleanup_old_images(self, keep: int = 50, max_age_days: int = 7):
@@ -95,17 +83,13 @@ class NoticeHandle:
                 d = self.cfg.group_notice_dir
                 if not d.exists():
                     return
-                now = time.time()
-                files = [(p, p.stat().st_mtime) for p in d.iterdir() if p.is_file()]
-                files.sort(key=lambda x: x[1])
-                cutoff = now - max_age_days * 86400
-                for p, mtime in list(files):
-                    if mtime < cutoff or len(files) > keep:
-                        try:
+                files = sorted(((p, p.stat().st_mtime) for p in d.iterdir() if p.is_file()), key=lambda x: x[1])
+                cutoff = time.time() - max_age_days * 86400
+                total = len(files)
+                for idx, (p, mtime) in enumerate(files):
+                    if mtime < cutoff or total - idx > keep:
+                        with contextlib.suppress(OSError):
                             p.unlink(missing_ok=True)
-                            files.remove((p, mtime))
-                        except Exception:
-                            pass
             except Exception as e:
                 logger.debug(f"清理群公告图片失败: {e}")
 
@@ -127,16 +111,13 @@ class NoticeHandle:
         for notice in notices:
             if not isinstance(notice, dict):
                 continue
-            try:
-                sender_id = notice.get("sender_id", "未知")
-                publish_time = format_time(int(notice.get("publish_time", 0)), "%Y-%m-%d %H:%M:%S")
-                message = notice.get("message", {}) or {}
-                message_text = str(message.get("text", "")).replace("&#10;", "\n\n")
-            except (TypeError, ValueError):
+            ts = safe_int(notice.get("publish_time", 0), None)
+            if ts is None:
                 continue
+            sender_id = notice.get("sender_id", "未知")
+            publish_time = format_time(ts, "%Y-%m-%d %H:%M:%S")
+            message = notice.get("message") or {}
+            message_text = str(message.get("text", "")).replace("&#10;", "\n\n")
+            formatted_messages.append(f"【{publish_time}-{sender_id}】\n\n{textwrap.indent(message_text, '    ')}")
 
-            formatted_message = f"【{publish_time}-{sender_id}】\n\n{textwrap.indent(message_text, '    ')}"
-            formatted_messages.append(formatted_message)
-
-        notices_str = "\n\n".join(formatted_messages)
-        return notices_str or "当前群没有群公告"
+        return "\n\n".join(formatted_messages) or "当前群没有群公告"

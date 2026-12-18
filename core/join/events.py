@@ -128,7 +128,7 @@ class JoinEvents:
         logger.debug(f"进群判定: gid={gid} uid={uid} approve={approve} code={code} reason={reason}")
         # 清理缓存
         if approve is True:
-            self.state.clear_fail(f"{account}_{gid}_{uid}")
+            self.state.clear_fail(account, gid, uid)
 
         # 自动审核
         if approve is not None:
@@ -141,7 +141,7 @@ class JoinEvents:
                 )
                 # 自动落定后清除跨群申请记录（转人工的保留，继续阻拦其他群申请）
                 self.state.drop_application(uid, gid, account)
-                self.state.drop_pending(lambda k, r: r["flag"] == flag and r.get("account", "") == account)
+                self.state.drop_pending_by_flag(flag, account)
             except Exception as e:
                 logger.warning(f"set_group_add_request failed: {e}")
                 return
@@ -182,14 +182,14 @@ class JoinEvents:
 
         if group_config.get("admin_audit", self.cfg.admin_audit):
             async for mid in self._send_admin(client, notice):
-                if pending_info and f"{account}:{flag}" in self.state.pending:
+                if pending_info and self.state.has_pending(flag, account):
                     self.state.track_pending(mid, **pending_info)
         else:
             # event.send() 固定返回 None，拿不到 message_id；这里直接调 OneBot 接口取回执。
             try:
                 mid = await send_group_text(client, gid, notice)
                 # 只补充仍待审批的申请，避免慢回执复活已处理记录。
-                if mid and pending_info and f"{account}:{flag}" in self.state.pending:
+                if mid and pending_info and self.state.has_pending(flag, account):
                     self.state.track_pending(mid, **pending_info)
             except Exception as e:
                 logger.warning(f"发送进群审核通知失败，尝试事件通道: {e}")
@@ -214,7 +214,7 @@ class JoinEvents:
     async def _on_increase(self, event: AiocqhttpMessageEvent, gid: str, uid: str, client):
         account = str(event.get_self_id())
         # 有人进群（含站外直接审批）：对账清除其待审批登记，待审核计数不再占位
-        self.state.drop_pending(lambda k, r: r["gid"] == gid and r["uid"] == uid and r.get("account", "") == account)
+        self.state.drop_pending_by_users(gid, {uid}, account)
         self.state.drop_application(uid, gid, account)
         group_config = self.db.get_group_snapshot(gid, account=account)
         # 进群欢迎

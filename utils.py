@@ -25,6 +25,7 @@ from astrbot.api.message_components import At, Image, Plain, Reply
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
     AiocqhttpMessageEvent,
 )
+from astrbot.core.utils.quoted_message_parser import extract_quoted_message_images
 
 
 def safe_int(value: Any, default: int | None = 0) -> int | None:
@@ -315,20 +316,26 @@ def get_moderation_config(event: AiocqhttpMessageEvent, admins_id: list[str], db
     return config
 
 
+async def extract_event_image_urls(event: AiocqhttpMessageEvent) -> list[str]:
+    """优先取引用消息中的图片 URL，否则取当前消息中的图片 URL。"""
+    refs = await extract_quoted_message_images(event)
+    if refs:
+        return list(refs)
+    return [seg.url for seg in event.get_messages() if isinstance(seg, Image) and seg.url]
+
+
 def get_reply_message_id(event: AiocqhttpMessageEvent) -> str | None:
     """获取被引用消息的消息ID，用于精确匹配进群申请通知等引用消息。"""
-    for seg in event.get_messages():
-        if isinstance(seg, Reply) and seg.id:
-            return str(seg.id)
-    return None
+    return next((str(seg.id) for seg in event.get_messages() if isinstance(seg, Reply) and seg.id), None)
 
 
 def get_replyer_id(event: AiocqhttpMessageEvent) -> str | None:
     """获取被引用消息发送者的id（排除机器人自己）"""
-    for seg in event.get_messages():
-        if isinstance(seg, Reply) and seg.sender_id and str(seg.sender_id) != str(event.get_self_id()):
-            return str(seg.sender_id)
-    return None
+    self_id = str(event.get_self_id())
+    return next(
+        (str(seg.sender_id) for seg in event.get_messages() if isinstance(seg, Reply) and seg.sender_id and str(seg.sender_id) != self_id),
+        None,
+    )
 
 
 def get_target_ids(event: AiocqhttpMessageEvent) -> list[str]:
@@ -510,6 +517,47 @@ _CQ_PATTERN = re.compile(r"\[CQ:(\w+)(?:,([^\]]*))?\]")
 # 允许的本地图片根目录由调用方传入时校验;默认仅允许 data/plugin 目录
 
 
+def _parse_cq_params(params_str: str) -> dict[str, str]:
+    params: dict[str, str] = {}
+    for item in params_str.split(","):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            # CQ 码中 &amp; 为 & 的转义
+            params[k.strip()] = v.replace("&amp;", "&").strip()
+    return params
+
+
+def _parse_cq_image(params: dict[str, str], raw: str, allowed_roots: list[Path] | None):
+    # OneBot 的 file 常是本地文件名，url 才是可访问地址；优先用 url
+    file_path = (params.get("url") or params.get("file") or "").strip()
+    if not file_path:
+        logger.warning(f"CQ image 缺少 file/url 参数,保留原文: {raw}")
+        return Plain(raw)
+    if file_path.startswith(("http://", "https://")):
+        try:
+            return Image.fromURL(file_path)
+        except Exception as e:
+            logger.warning(f"CQ image URL 解析失败: {e}, 原文: {raw}")
+            return Plain(raw)
+    # 本地路径: 必须限制在 allowed_roots 内，未传入则默认拒绝，防止任意文件读取
+    p = Path(file_path)
+    try:
+        resolved = p.resolve()
+        if not allowed_roots:
+            logger.warning(f"CQ image 未配置可访问目录已拦截: {raw}")
+            return Plain("[图片加载失败]")
+        if not any(resolved.is_relative_to(root.resolve()) for root in allowed_roots):
+            logger.warning(f"CQ image 越权访问已拦截: {raw}")
+            return Plain("[图片加载失败]")
+        if p.exists() and p.is_file():
+            return Image.fromFileSystem(str(resolved))
+        logger.warning(f"CQ image 本地文件不存在,已省略: {raw}")
+        return Plain("[图片加载失败]")
+    except Exception as e:
+        logger.warning(f"CQ image 本地文件处理失败: {e}")
+        return Plain("[图片加载失败]")
+
+
 def parse_cq_to_chain(text: str, allowed_roots: list[Path] | None = None) -> list:
     """将含 CQ 码的文本解析为 AstrBot 消息组件列表.
 
@@ -525,81 +573,31 @@ def parse_cq_to_chain(text: str, allowed_roots: list[Path] | None = None) -> lis
     chain: list = []
     last_pos = 0
 
-    for match in _CQ_PATTERN.finditer(text):
-        # 前缀纯文本
-        plain_text = text[last_pos : match.start()]
-        if plain_text:
+    for hit in _CQ_PATTERN.finditer(text):
+        if plain_text := text[last_pos : hit.start()]:
             chain.append(Plain(plain_text))
 
-        raw = match.group(0)
-        cq_type = match.group(1)
-        params_str = match.group(2) or ""
+        raw, cq_type, params_str = hit.group(0), hit.group(1), hit.group(2) or ""
+        params = _parse_cq_params(params_str) if params_str else {}
 
-        params: dict[str, str] = {}
-        if params_str:
-            for item in params_str.split(","):
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    # CQ 码中 &amp; 为 & 的转义
-                    v = v.replace("&amp;", "&")
-                    params[k.strip()] = v.strip()
-
-        if cq_type == "at":
-            qq = (params.get("qq") or "").strip()
-            if qq and qq.isdigit():
-                chain.append(At(qq=qq, name=""))
-            else:
-                # qq 缺失或非法:保留原文便于发现配置问题
-                logger.warning(f"CQ at 缺少合法 qq 参数,保留原文: {raw}")
-                chain.append(Plain(raw))
-        elif cq_type == "image":
-            # OneBot 的 file 常是本地文件名，url 才是可访问地址；优先用 url
-            file_path = params.get("url") or params.get("file") or ""
-            file_path = file_path.strip()
-            if not file_path:
-                logger.warning(f"CQ image 缺少 file/url 参数,保留原文: {raw}")
-                chain.append(Plain(raw))
-            elif file_path.startswith("http://") or file_path.startswith("https://"):
-                try:
-                    chain.append(Image.fromURL(file_path))
-                except Exception as e:
-                    logger.warning(f"CQ image URL 解析失败: {e}, 原文: {raw}")
+        match cq_type:
+            case "at":
+                qq = (params.get("qq") or "").strip()
+                if qq.isdigit():
+                    chain.append(At(qq=qq, name=""))
+                else:
+                    logger.warning(f"CQ at 缺少合法 qq 参数,保留原文: {raw}")
                     chain.append(Plain(raw))
-            else:
-                # 本地路径: 必须限制在 allowed_roots 内，未传入则默认拒绝，防止任意文件读取
-                p = Path(file_path)
-                try:
-                    resolved = p.resolve()
-                    if not allowed_roots:
-                        logger.warning(f"CQ image 未配置可访问目录已拦截: {raw}")
-                        chain.append(Plain("[图片加载失败]"))
-                        last_pos = match.end()
-                        continue
+            case "image":
+                chain.append(_parse_cq_image(params, raw, allowed_roots))
+            case _:
+                # 未知类型:保留原文,避免丢弃未来扩展的 CQ
+                chain.append(Plain(raw))
 
-                    if not any(resolved.is_relative_to(root.resolve()) for root in allowed_roots):
-                        logger.warning(f"CQ image 越权访问已拦截: {raw}")
-                        chain.append(Plain("[图片加载失败]"))
-                        last_pos = match.end()
-                        continue
-                    if p.exists() and p.is_file():
-                        chain.append(Image.fromFileSystem(str(resolved)))
-                    else:
-                        logger.warning(f"CQ image 本地文件不存在,已省略: {raw}")
-                        chain.append(Plain("[图片加载失败]"))
-                except Exception as e:
-                    logger.warning(f"CQ image 本地文件处理失败: {e}")
-                    chain.append(Plain("[图片加载失败]"))
-        else:
-            # 未知类型:保留原文,避免丢弃未来扩展的 CQ
-            chain.append(Plain(raw))
+        last_pos = hit.end()
 
-        last_pos = match.end()
-
-    # 尾段纯文本
-    rest = text[last_pos:]
-    if rest:
+    if rest := text[last_pos:]:
         chain.append(Plain(rest))
-
     return chain
 
 

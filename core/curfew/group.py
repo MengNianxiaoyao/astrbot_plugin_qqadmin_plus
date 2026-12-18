@@ -23,13 +23,12 @@ def _hhmm(value: str) -> tuple[int, int]:
 
 def in_curfew_window(now: datetime, start_time: str, end_time: str) -> bool:
     """当前时刻是否落在宵禁时间段内（纯函数，支持跨天，如 22:00~06:00）。"""
-    hour_s, minute_s = _hhmm(start_time)
-    hour_e, minute_e = _hhmm(end_time)
-    start_dt = now.replace(hour=hour_s, minute=minute_s, second=0, microsecond=0)
-    end_dt = now.replace(hour=hour_e, minute=minute_e, second=0, microsecond=0)
-    if start_dt > end_dt:  # 跨天
-        return now >= start_dt or now < end_dt
-    return start_dt <= now < end_dt
+    start = _hhmm(start_time)
+    end = _hhmm(end_time)
+    current = (now.hour, now.minute)
+    if start > end:  # 跨天
+        return current >= start or current < end
+    return start <= current < end
 
 
 class GroupCurfew:
@@ -48,8 +47,8 @@ class GroupCurfew:
     ):
         self.bot = bot
         self.group_id = group_id
-        self._start_time_str = start_time
-        self._end_time_str = end_time
+        self.start_time = start_time
+        self.end_time = end_time
         self.scheduler = scheduler
         self.start_job: Job | None = None
         self.end_job: Job | None = None
@@ -91,13 +90,12 @@ class GroupCurfew:
         logger.info(f"群 {self.group_id} 已{'开启' if enable else '解除'}全体禁言")
         return True
 
-    async def _enable_curfew(self):
-        """开启宵禁"""
-        return await self._set_whole_ban(True, f"【{self._start_time_str}】本群宵禁开始！")
+    async def _enable_curfew(self) -> bool:
+        return await self._set_whole_ban(True, f"【{self.start_time}】本群宵禁开始！")
 
-    async def _disable_curfew(self, notify: bool = True):
+    async def disable(self, *, notify: bool = True) -> bool:
         """关闭宵禁；手动关闭时不发定时结束通知。"""
-        return await self._set_whole_ban(False, f"【{self._end_time_str}】本群宵禁结束！" if notify else None)
+        return await self._set_whole_ban(False, f"【{self.end_time}】本群宵禁结束！" if notify else None)
 
     async def _run_scheduled(self, enable: bool, registration: object):
         """定时回调与启停共用群锁；旧注册的排队回调不再执行。"""
@@ -107,39 +105,36 @@ class GroupCurfew:
             if enable:
                 await self._enable_curfew()
             else:
-                await self._disable_curfew()
+                await self.disable()
 
     async def start_curfew_task(self):
         """注册 APScheduler 定时任务"""
-        hour_s, minute_s = _hhmm(self._start_time_str)
-        hour_e, minute_e = _hhmm(self._end_time_str)
+        hour_s, minute_s = _hhmm(self.start_time)
+        hour_e, minute_e = _hhmm(self.end_time)
         self._registration = object()
 
-        self.start_job = self.scheduler.add_job(
-            self._run_scheduled,
-            args=[True, self._registration],
-            trigger=CronTrigger(hour=hour_s, minute=minute_s),
-            name=f"curfew_start_{self.group_id}",
-            misfire_grace_time=60,  # 如果错过 60 秒内仍执行
-            replace_existing=True,
-        )
-        self.end_job = self.scheduler.add_job(
-            self._run_scheduled,
-            args=[False, self._registration],
-            trigger=CronTrigger(hour=hour_e, minute=minute_e),
-            name=f"curfew_end_{self.group_id}",
-            misfire_grace_time=60,
-            replace_existing=True,
+        self.start_job, self.end_job = (
+            self.scheduler.add_job(
+                self._run_scheduled,
+                args=[enable, self._registration],
+                trigger=CronTrigger(hour=hour, minute=minute),
+                name=f"curfew_{tag}_{self.group_id}",
+                misfire_grace_time=60,  # 如果错过 60 秒内仍执行
+            )
+            for tag, enable, hour, minute in (
+                ("start", True, hour_s, minute_s),
+                ("end", False, hour_e, minute_e),
+            )
         )
         # 按“当前是否在窗口内”对齐状态：跨天窗口用纯函数判断；
         # 若上次进程留下了禁言（错过结束任务），启动后补一次解禁，避免群一直被全禁。
         now = datetime.now(self.scheduler.timezone)
-        if in_curfew_window(now, self._start_time_str, self._end_time_str):
+        if in_curfew_window(now, self.start_time, self.end_time):
             logger.debug(f"当前时间群 {self.group_id} 在宵禁时间段，立即启用禁言")
             await self._enable_curfew()
         elif self.whole_ban_status:
             logger.info(f"群 {self.group_id} 已不在宵禁时间段，补解禁上次遗留的全员禁言")
-            await self._disable_curfew()
+            await self.disable()
 
     def stop_curfew_task(self):
         """移除 APScheduler 任务（同步即可）"""

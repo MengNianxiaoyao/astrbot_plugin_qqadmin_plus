@@ -55,11 +55,7 @@ class JoinReviewer:
         探测失败按“不在群里”处理，只清确定已进群的。返回清除条数。"""
         if client is None:
             return 0
-        uids: list[str] = []
-        for _, r in self.state.fresh_entries(gid, account, ttl=ttl):
-            uid = str(r.get("uid") or "")
-            if uid and uid not in uids:
-                uids.append(uid)
+        uids = list(dict.fromkeys(uid for _, r in self.state.fresh_entries(gid, account, ttl=ttl) if (uid := str(r.get("uid") or ""))))
         if not uids:
             return 0
 
@@ -69,15 +65,8 @@ class JoinReviewer:
             async with semaphore:
                 return uid if await get_group_member(client, gid, uid) else None
 
-        cleared = 0
-        for uid in await asyncio.gather(*[_is_member(u) for u in uids]):
-            if uid:
-                cleared += self.state.drop_pending(
-                    lambda k, r, uid=uid: (
-                        r["gid"] == gid and r["uid"] == uid and r.get("account") in (None, "", account)
-                    )
-                )
-        return cleared
+        joined = {uid for uid in await asyncio.gather(*(_is_member(u) for u in uids)) if uid}
+        return self.state.drop_pending_by_users(gid, joined, account, include_legacy=True)
 
     async def _find_other_group(self, gid: str, uid: str, account: str, client=None) -> str | None:
         """检查用户是否已在同账号管理的其他群中，返回群名，否返回 None。"""
@@ -113,7 +102,7 @@ class JoinReviewer:
 
         # 并发探测但限流；找到第一个就取消剩余请求，群多时不至于一直等最慢的
         result: str | None = None
-        tasks = [asyncio.ensure_future(_check(item)) for item in others]
+        tasks = [asyncio.create_task(_check(item)) for item in others]
         try:
             for future in asyncio.as_completed(tasks):
                 name = await future
@@ -178,7 +167,7 @@ class JoinReviewer:
             reject_word_block=config.get("reject_word_block", False),
             join_accept_words=config.get("join_accept_words", []),
             join_max_time=max_fail,
-            fail_count=self.state.fail_count(f"{account}_{gid}_{uid}") if max_fail > 0 else 0,
+            fail_count=self.state.fail_count(account, gid, uid) if max_fail > 0 else 0,
             join_no_match_reject=config.get("join_no_match_reject"),
         )
 
@@ -202,11 +191,10 @@ class JoinReviewer:
         """
         snapshot = await self._load_snapshot(gid, uid, account, client)
         decision = decide(snapshot, Applicant(uid, comment, user_level), time.time())
-        key = f"{account}_{gid}_{uid}"
         if EFFECT_COUNT_FAIL in decision.effects:
-            self.state.record_fail(key)
+            self.state.record_fail(account, gid, uid)
         if EFFECT_CLEAR_FAIL in decision.effects:
-            self.state.clear_fail(key)
+            self.state.clear_fail(account, gid, uid)
         if EFFECT_BLOCK in decision.effects:
             await self.add_to_block(gid, uid, account)
         return decision.approve, decision.reason, decision.code

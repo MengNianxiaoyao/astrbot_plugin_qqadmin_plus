@@ -59,8 +59,7 @@ class CurfewHandle:
                     logger.error(f"宵禁初始化失败: {result}")
             for bot_id, manager in list(self.curfew_managers.items()):
                 if manager.bot not in clients.values():
-                    for cw in manager.tasks.values():
-                        cw.stop_curfew_task()
+                    manager.stop_all()
                     del self.curfew_managers[bot_id]
 
     async def start_curfew(
@@ -102,8 +101,7 @@ class CurfewHandle:
 
     async def stop_all_tasks(self):
         for curfew_mgr in self.curfew_managers.values():
-            for cw in list(curfew_mgr.tasks.values()):
-                cw.stop_curfew_task()
+            curfew_mgr.stop_all()
         self.curfew_managers.clear()
         try:
             if self.scheduler.running:

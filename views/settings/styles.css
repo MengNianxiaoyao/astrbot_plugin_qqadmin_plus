@@ -16,7 +16,6 @@
     --danger: #dc2626;
     --danger-soft: #fee2e2;
     --success: #15803d;
-    --success-soft: #dcfce7;
     --radius: 12px;
     --radius-sm: 8px;
     --shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 4px 16px rgb(15 23 42 / 0.06);
@@ -39,7 +38,6 @@
     --danger: #f87171;
     --danger-soft: #452525;
     --success: #4ade80;
-    --success-soft: #143d27;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 4px 16px rgb(0 0 0 / 0.35);
 }
 
@@ -770,10 +768,6 @@ textarea {
     color: #fff;
 }
 
-[data-theme="dark"] .primary-button {
-    color: #fff;
-}
-
 .ghost-button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
@@ -789,10 +783,7 @@ textarea {
     overflow-y: auto;
 }
 
-#globalListSideActions {
-    flex-direction: column;
-}
-
+#globalListSideActions,
 #globalBanWordsSideActions {
     flex-direction: column;
 }
@@ -909,10 +900,6 @@ textarea {
     flex-direction: column;
     align-items: stretch;
     margin: 0;
-}
-
-#globalListContent .batch-field,
-#globalBanWordsPanel > .batch-field {
     flex: 0 0 auto;
     height: 220px;
     border-radius: var(--radius);

@@ -19,16 +19,9 @@ class QQAdminGlobalList:
 
     def __init__(self, data_dir: Path):
         self.data_dir = Path(data_dir)
-        self._legacy_paths = {
-            "allow": self.data_dir / "global_allow.json",
-            "block": self.data_dir / "global_block.json",
-        }
+        self._legacy_paths = {kind: self.data_dir / name for kind, name in self._NAMES.items()}
         self._cache: dict[tuple[str, str], list[str]] = {}
         self._lock = asyncio.Lock()
-
-    def load(self) -> None:
-        """清空缓存，下次读取时按账号重新加载。"""
-        self._cache.clear()
 
     def _path(self, list_type: str, account: str) -> Path:
         return account_storage_dir(self.data_dir, account) / self._NAMES[list_type]

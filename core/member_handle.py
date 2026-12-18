@@ -6,8 +6,9 @@
 """
 
 import asyncio
+import time
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
 
 from astrbot.api import logger
 from astrbot.api.util import SessionController, session_waiter
@@ -53,7 +54,11 @@ def _last_active_text(last_sent: int, now_ts: int) -> str:
     return f"{max(1, (now_ts - last_sent) // 86400)}天前"
 
 
-@dataclass
+def _member_name(member: dict) -> str:
+    return member.get("card") or member.get("nickname") or "（无昵称）"
+
+
+@dataclass(slots=True, frozen=True)
 class _Candidate:
     active_ts: int
     level: int
@@ -66,7 +71,7 @@ class MemberHandle:
     def __init__(self, db: QQAdminDB, global_list: QQAdminGlobalList):
         self.db = db
         self.global_list = global_list
-        self._clear_locks: dict[str, asyncio.Lock] = {}
+        self._clear_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     # ============================== 通用 ==============================
 
@@ -75,6 +80,7 @@ class MemberHandle:
     ) -> list | None:
         """取群成员列表；fresh 时刷新实现端缓存（不支持 no_cache 时退回普通查询），失败返回 None。"""
         options = ({"no_cache": True}, {}) if fresh else ({},)
+        error: Exception | None = None
         for kwargs in options:
             try:
                 return await get_group_member_list(event.bot, group_id, **kwargs)
@@ -87,16 +93,11 @@ class MemberHandle:
     def _eligible_ids(members: list, self_id: str = "") -> set[str]:
         return {str(m.get("user_id", "")) for m in members if _is_cleanable(m, self_id)}
 
-    def _get_clear_lock(self, group_id: str) -> asyncio.Lock:
-        """取本群清理任务的互斥锁（按群隔离，惰性创建）"""
-        return self._clear_locks.setdefault(group_id, asyncio.Lock())
-
     @staticmethod
     def _format_member_line(member: dict) -> str:
-        name = member.get("card") or member.get("nickname") or "（无昵称）"
         join_time = safe_int(member.get("join_time"))
         joined = format_time(join_time) if join_time > 0 else "未知"
-        return f"{joined}：【{member.get('level', 0)}】{member.get('user_id', '?')}-{name}"
+        return f"{joined}：【{member.get('level', 0)}】{member.get('user_id', '?')}-{_member_name(member)}"
 
     # ============================== 群友信息 ==============================
 
@@ -133,17 +134,16 @@ class MemberHandle:
                         active_ts=active_ts,
                         level=level,
                         user_id=str(member.get("user_id", "")),
-                        nickname=member.get("card") or member.get("nickname") or "（无昵称）",
+                        nickname=_member_name(member),
                         active_text=_last_active_text(last_sent, now_ts),
                     )
                 )
         return candidates
 
     def _filter_allowlist(
-        self, group_id: str, candidates: list[_Candidate], account: str
+        self, config: dict, candidates: list[_Candidate], account: str
     ) -> tuple[list[_Candidate], int]:
         """去掉白名单成员，返回剩余候选与跳过数量"""
-        config = self.db.get_group_snapshot(group_id, account=account)
         if not config.get("clear_skip_allow", True):
             return candidates, 0
         allow_ids = {str(uid) for uid in resolve_allow_ids(config, self.global_list, account)}
@@ -171,14 +171,11 @@ class MemberHandle:
 
         async def kick(candidate: _Candidate) -> str | None:
             try:
-                async with semaphore:
-                    await asyncio.wait_for(
-                        event.bot.set_group_kick(
-                            group_id=int(group_id),
-                            user_id=int(candidate.user_id),
-                            reject_add_request=False,
-                        ),
-                        timeout=KICK_TIMEOUT,
+                async with semaphore, asyncio.timeout(KICK_TIMEOUT):
+                    await event.bot.set_group_kick(
+                        group_id=int(group_id),
+                        user_id=int(candidate.user_id),
+                        reject_add_request=False,
                     )
                 return None
             except Exception as e:
@@ -186,7 +183,7 @@ class MemberHandle:
                 return str(e) or type(e).__name__
 
         results = await asyncio.gather(*(kick(c) for c in candidates))
-        return {c.user_id: err for c, err in zip(candidates, results) if err}
+        return {c.user_id: err for c, err in zip(candidates, results, strict=True) if err}
 
     async def _execute_cleanup(
         self, event: AiocqhttpMessageEvent, group_id: str, candidates: list[_Candidate]
@@ -226,9 +223,9 @@ class MemberHandle:
             return summary
 
         shown = list(pending.values())[:MAX_FAILURE_LINES]
-        lines = [summary]
-        lines += [
-            f"失败：{c.nickname}({c.user_id})：{_short_error(errors.get(c.user_id, '未知错误'))}" for c in shown
+        lines = [
+            summary,
+            *(f"失败：{c.nickname}({c.user_id})：{_short_error(errors.get(c.user_id, '未知错误'))}" for c in shown),
         ]
         if len(pending) > len(shown):
             lines.append(f"…另有 {len(pending) - len(shown)} 位")
@@ -243,14 +240,14 @@ class MemberHandle:
         async def waiter(controller: SessionController, wait_event: AiocqhttpMessageEvent):
             if group_id != wait_event.get_group_id() or sender_id != wait_event.get_sender_id():
                 return
-            command = wait_event.get_message_str()
-            if command == "取消清理":
-                await wait_event.send(wait_event.plain_result("清理群友任务已取消"))
-            elif command == "确认清理":
-                reply = await self._execute_cleanup(wait_event, group_id, candidates)
-                await wait_event.send(wait_event.plain_result(reply))
-            else:
-                return
+            match wait_event.get_message_str():
+                case "取消清理":
+                    await wait_event.send(wait_event.plain_result("清理群友任务已取消"))
+                case "确认清理":
+                    reply = await self._execute_cleanup(wait_event, group_id, candidates)
+                    await wait_event.send(wait_event.plain_result(reply))
+                case _:
+                    return
             controller.stop()
 
         try:
@@ -268,7 +265,7 @@ class MemberHandle:
     ):
         """清理群友 [未发言天数] [群等级]，缺省用本群配置"""
         group_id = event.get_group_id()
-        lock = self._get_clear_lock(group_id)
+        lock = self._clear_locks[group_id]
         if lock.locked():
             await event.send(event.plain_result("本群已有清理任务正在进行，请等待其结束或取消后再试"))
             return
@@ -291,10 +288,10 @@ class MemberHandle:
                 members,
                 inactive_days,
                 under_level,
-                int(datetime.now().timestamp()),
+                int(time.time()),
                 self_id=account,
             )
-            candidates, skipped = self._filter_allowlist(group_id, candidates, account)
+            candidates, skipped = self._filter_allowlist(config, candidates, account)
             if not candidates:
                 await event.send(
                     event.plain_result(

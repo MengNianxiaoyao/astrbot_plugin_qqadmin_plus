@@ -68,17 +68,16 @@ def iter_aiocqhttp_clients(context: Any) -> list[Any]:
     return clients
 
 
-@dataclass
+@dataclass(slots=True)
 class _AccountState:
     """单个插件账号的缓存状态。"""
 
     groups: list[dict[str, Any]] = field(default_factory=list)
     groups_at: float = 0.0
     last_error: str | None = None
-    details: dict[str, dict[str, Any]] = field(default_factory=dict)
-    detail_ts: dict[str, float] = field(default_factory=dict)
-    roles: dict[str, str] = field(default_factory=dict)
-    role_ts: dict[str, float] = field(default_factory=dict)
+    # group_id -> (detail/role, 写入时间戳)
+    details: dict[str, tuple[dict[str, Any], float]] = field(default_factory=dict)
+    roles: dict[str, tuple[str, float]] = field(default_factory=dict)
     # 失效投票：按刷新代次计票（同一次刷新最多一票，记录 (代次, 票数)）
     stale_votes: dict[str, tuple[int, int]] = field(default_factory=dict)
     refresh_seq: int = 0
@@ -213,7 +212,7 @@ class QQGroupInfoCache:
                 return client
         return None
 
-    async def get_client(self, bot_id: str = "", group_id: str = "") -> Any | None:
+    async def get_client(self, bot_id: str = "") -> Any | None:
         """按 bot QQ 取连接；未指定 bot_id（旧抽奖数据）时取第一个在线账号。"""
         if bot_id:
             return await self.client_for(bot_id)
@@ -256,18 +255,18 @@ class QQGroupInfoCache:
         state = self._state(account)
         # 仅当群不在缓存的列表里时，才刷新一次全量列表（新增/失效群兜底），
         # 避免切换群时频繁触发整表重建。
-        if self._find_group_from_cache(state, normalized_group_id) is None:
-            if force or not state.groups or not self._is_fresh(state):
-                await self._refresh_group_list(account, state, force=force)
+        if self._find_group_from_cache(state, normalized_group_id) is None and (
+            force or not self._has_fresh_list(state)
+        ):
+            await self._refresh_group_list(account, state, force=force)
 
         now = time.time()
-        cached_detail = state.details.get(normalized_group_id)
-        if cached_detail and not force and (now - state.detail_ts.get(normalized_group_id, 0)) < self.ttl_seconds:
-            return copy.deepcopy(cached_detail)
+        cached = state.details.get(normalized_group_id)
+        if cached and not force and (now - cached[1]) < self.ttl_seconds:
+            return copy.deepcopy(cached[0])
 
         detail = await self._load_group_detail(account, state, normalized_group_id)
-        state.details[normalized_group_id] = detail
-        state.detail_ts[normalized_group_id] = now
+        state.details[normalized_group_id] = (detail, now)
         return copy.deepcopy(detail)
 
     def get_cached_group(self, account: str, group_id: str) -> dict[str, Any] | None:
@@ -277,17 +276,13 @@ class QQGroupInfoCache:
     def invalidate(self, account: str, group_id: str | None = None) -> None:
         state = self._state(account)
         if group_id:
-            gid = str(group_id).strip()
-            state.details.pop(gid, None)
-            state.detail_ts.pop(gid, None)
+            state.details.pop(str(group_id).strip(), None)
             return
         state.details.clear()
-        state.detail_ts.clear()
 
     def invalidate_all(self) -> None:
         for state in self._states.values():
             state.details.clear()
-            state.detail_ts.clear()
 
     def remove_group(self, account: str, group_id: str | None) -> None:
         normalized_group_id = str(group_id or "").strip()
@@ -296,9 +291,8 @@ class QQGroupInfoCache:
 
         state = self._state(account)
         state.groups = [item for item in state.groups if item.get("group_id") != normalized_group_id]
-        self.invalidate(account, normalized_group_id)
+        state.details.pop(normalized_group_id, None)
         state.roles.pop(normalized_group_id, None)
-        state.role_ts.pop(normalized_group_id, None)
         state.stale_votes.pop(normalized_group_id, None)
 
     def last_refresh_error(self, account: str) -> str | None:
@@ -316,16 +310,10 @@ class QQGroupInfoCache:
         """
         state = self._state(account)
         group_id = str(group_info.get("group_id", "")).strip()
-        if not group_id or group_id == "__default__":
-            return False
-        if not state.had_live:
+        if not group_id or group_id == "__default__" or not state.had_live:
             return False
         # live 来源或人数有效 → 存活，清除投票
-        if group_info.get("source") == "live":
-            state.stale_votes.pop(group_id, None)
-            return False
-        member_count = safe_int(group_info.get("member_count", 0), 0)
-        if member_count > 0:
+        if group_info.get("source") == "live" or safe_int(group_info.get("member_count", 0), 0) > 0:
             state.stale_votes.pop(group_id, None)
             return False
 
@@ -353,8 +341,8 @@ class QQGroupInfoCache:
 
     # ---------- 列表刷新管线 ----------
 
-    def _is_fresh(self, state: _AccountState) -> bool:
-        return (time.time() - state.groups_at) < self.ttl_seconds
+    def _has_fresh_list(self, state: _AccountState) -> bool:
+        return bool(state.groups) and (time.time() - state.groups_at) < self.ttl_seconds
 
     async def _ensure_list_cache(
         self,
@@ -363,7 +351,7 @@ class QQGroupInfoCache:
         force: bool = False,
         with_details: bool = False,
     ) -> None:
-        if force or with_details or not self._is_fresh(state) or not state.groups:
+        if force or with_details or not self._has_fresh_list(state):
             await self._refresh_group_list(account, state, force=force, with_details=with_details)
 
     async def _refresh_group_list(
@@ -374,7 +362,7 @@ class QQGroupInfoCache:
         with_details: bool = False,
     ) -> None:
         async with state.lock:
-            if not force and not with_details and self._is_fresh(state) and state.groups:
+            if not force and not with_details and self._has_fresh_list(state):
                 return
 
             client = await self.client_for(account)
@@ -509,16 +497,6 @@ class QQGroupInfoCache:
         await self._gather_limited(_load(group_id) for group_id in sorted(group_ids))
         return sorted(failed_ids)
 
-    def _parse_group_detail(self, info: dict[str, Any] | None) -> dict[str, Any] | None:
-        if not info:
-            return None
-        detail = normalize_group_summary(info)
-        detail["source"] = "live"
-        return detail
-
-    def _parse_bot_role(self, info: dict[str, Any]) -> str | None:
-        return normalize_bot_role(info.get("role")) if info else None
-
     async def _fetch_group_detail(
         self,
         account: str,
@@ -530,43 +508,31 @@ class QQGroupInfoCache:
         if client is None:
             return None
         info = await get_group_info(client, group_id, timeout_secs=API_TIMEOUT_SECONDS)
-        return self._parse_group_detail(info)
+        return normalize_group_summary(info) if info else None
 
     async def _hydrate_bot_roles(self, account: str, state: _AccountState, force: bool = False) -> None:
         async with state.role_lock:
-            groups = [group for group in state.groups if str(group.get("group_id", "")).strip()]
-            if not groups:
+            group_ids = [gid for group in state.groups if (gid := str(group.get("group_id", "")).strip())]
+            if not group_ids:
                 return
 
-            async def load_role(group: dict[str, Any]) -> None:
-                group_id = str(group.get("group_id", "")).strip()
-                if not group_id:
-                    return
-                if (
-                    not force
-                    and group_id in state.roles
-                    and (time.time() - state.role_ts.get(group_id, 0)) < self.role_ttl_seconds
-                ):
-                    return
+            client = await self.client_for(account) if account.isdigit() else None
+            if client is not None:
 
-                role = await self._fetch_bot_role(account, group_id)
-                if role != "unknown":
-                    # 探测失败不写缓存：账号恢复在线后下次刷新即可补上，避免“未知”占用 600s
-                    state.roles[group_id] = role
-                    state.role_ts[group_id] = time.time()
+                async def load_role(group_id: str) -> None:
+                    cached = state.roles.get(group_id)
+                    if not force and cached and (time.time() - cached[1]) < self.role_ttl_seconds:
+                        return
+                    info = await get_group_member(client, group_id, account)
+                    role = normalize_bot_role(info.get("role")) if info else "unknown"
+                    if role != "unknown":
+                        # 探测失败不写缓存：账号恢复在线后下次刷新即可补上，避免“未知”占用 600s
+                        state.roles[group_id] = (role, time.time())
 
-            await self._gather_limited(load_role(group) for group in groups)
+                await self._gather_limited(load_role(gid) for gid in group_ids)
+
             self._attach_cached_bot_roles(state, state.groups)
             state.groups = sort_groups(state.groups)
-
-    async def _fetch_bot_role(self, account: str, group_id: str) -> str:
-        if not account.isdigit():
-            return "unknown"
-        client = await self.client_for(account)
-        if client is None:
-            return "unknown"
-        info = await get_group_member(client, group_id, account)
-        return self._parse_bot_role(info) or "unknown"
 
     # ---------- 并发原语 ----------
 
@@ -585,12 +551,9 @@ class QQGroupInfoCache:
 
     def _attach_cached_bot_roles(self, state: _AccountState, groups: list[dict[str, Any]]) -> None:
         for group in groups:
-            group_id = str(group.get("group_id", "")).strip()
-            group["bot_role"] = state.roles.get(group_id, "unknown")
+            cached = state.roles.get(str(group.get("group_id", "")).strip())
+            group["bot_role"] = cached[0] if cached else "unknown"
 
     @staticmethod
     def _find_group_from_cache(state: _AccountState, group_id: str) -> dict[str, Any] | None:
-        for item in state.groups:
-            if item.get("group_id") == group_id:
-                return copy.deepcopy(item)
-        return None
+        return next((copy.deepcopy(item) for item in state.groups if item.get("group_id") == group_id), None)

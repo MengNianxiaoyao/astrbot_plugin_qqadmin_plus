@@ -104,7 +104,7 @@ class LexiconStore:
 
     def cleanup_legacy(self, accounts: list[str]) -> None:
         """账号文件都生成后删除旧版全局禁词文件，避免与账号文件重复。"""
-        account_ids = sorted({str(a).strip() for a in accounts if str(a).strip()})
+        account_ids = {str(a).strip() for a in accounts if str(a).strip()}
         legacy = self.cfg.global_ban_lexicon_path
         if not account_ids or not legacy.exists():
             return
@@ -115,8 +115,7 @@ class LexiconStore:
                 source = raw.get("accounts") if isinstance(raw.get("accounts"), dict) else raw
                 if isinstance(raw.get("accounts"), dict) or not isinstance(raw.get("words"), list):
                     # 旧版按账号键存放时，等所有键对应的账号都出现再删
-                    extra = {str(key) for key in source if str(key).strip() and str(key) not in account_ids}
-                    keep_legacy = bool(extra)
+                    keep_legacy = any(str(key).strip() and str(key) not in account_ids for key in source)
             for account in account_ids:
                 if not self._global_path(account).exists():
                     self._read_global(account)
@@ -160,16 +159,8 @@ class LexiconStore:
         return self.set_global_ban_words(self.builtin_ban_words, account)
 
     @staticmethod
-    def find_hit(message: str, ban_words: list[str]) -> str | None:
-        """纯匹配：返回命中的第一条禁词；空词与单字词直接忽略。"""
-        return LexiconStore._find_hit_lowered(message.lower(), LexiconStore._compile_words(ban_words))
-
-    @staticmethod
     def _find_hit_lowered(message: str, words: MatchWords) -> str | None:
-        for word, folded in words:
-            if folded in message:
-                return word
-        return None
+        return next((word for word, folded in words if folded in message), None)
 
     async def on_ban_words(self, event: AiocqhttpMessageEvent):
         """检测禁词并撤回消息、禁言用户；管理/超管发言不处理。"""
@@ -185,25 +176,17 @@ class LexiconStore:
             _, words = self._effective(event.get_self_id())
             hit = self._find_hit_lowered(message, words)
         if hit is not None:
-            await self._punish_hit(event)
+            await self._punish_hit(event, snapshot)
             event.stop_event()
 
-    async def check_ban_words(self, event: AiocqhttpMessageEvent, ban_words: list[str]) -> bool:
-        """检测违禁词并撤回消息、禁言发送者；命中返回 True。"""
-        if self.find_hit(event.get_message_str(), ban_words) is None:
-            return False
-        await self._punish_hit(event)
-        return True
-
-    async def _punish_hit(self, event: AiocqhttpMessageEvent) -> None:
+    async def _punish_hit(self, event: AiocqhttpMessageEvent, snapshot: dict) -> None:
         """对命中消息执行撤回和可选禁言。"""
         gid = event.get_group_id()
         try:
-            message_id = event.message_obj.message_id
-            await event.bot.delete_msg(message_id=int(message_id))
+            await event.bot.delete_msg(message_id=int(event.message_obj.message_id))
         except Exception as exc:
             logger.warning(f"撤回群{gid}违禁词消息失败: {exc}")
-        ban_time = self.db.get_group_snapshot(gid, account=event.get_self_id()).get("word_ban_time", 0)
+        ban_time = snapshot.get("word_ban_time", 0)
         if ban_time > 0:
             try:
                 await event.bot.set_group_ban(

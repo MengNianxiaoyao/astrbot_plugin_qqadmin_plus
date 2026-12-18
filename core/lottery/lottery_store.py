@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +103,12 @@ class LotteryStore:
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _str_dict(raw: Any, *, skip_empty: bool = False) -> dict[str, str]:
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): str(v) for k, v in raw.items() if not skip_empty or str(v)}
+
     @classmethod
     def record_to_lottery(cls, record: Any) -> Lottery | None:
         if not isinstance(record, dict):
@@ -111,25 +118,7 @@ class LotteryStore:
         if not groups or mode not in {"time", "count", "instant"}:
             return None
         group_id = str(record.get("group_id") or "")
-        copies = max(1, safe_int(record.get("copies"), None) or 1)
-        participants_raw = record.get("participants")
-        participants = (
-            {str(uid): str(name) for uid, name in participants_raw.items()}
-            if isinstance(participants_raw, dict)
-            else {}
-        )
-        user_groups_raw = record.get("user_groups")
-        user_groups = (
-            {str(uid): str(gid) for uid, gid in user_groups_raw.items() if str(gid)}
-            if isinstance(user_groups_raw, dict)
-            else {}
-        )
-        pending_raw = record.get("pending_items")
-        pending_items = (
-            {str(uid): str(item) for uid, item in pending_raw.items() if str(item)}
-            if isinstance(pending_raw, dict)
-            else {}
-        )
+        participants = cls._str_dict(record.get("participants"))
         winners = [
             (str(item[0]), str(item[1]))
             for item in (record.get("winners") or [])
@@ -147,16 +136,16 @@ class LotteryStore:
             group_id=group_id if group_id in groups else groups[0],
             groups=groups,
             prize=str(record.get("prize") or "奖品"),
-            copies=copies,
+            copies=max(1, safe_int(record.get("copies"), None) or 1),
             mode=mode,
             starter=str(record.get("starter") or ""),
             label=str(record.get("label") or ""),
             delivery="private" if record.get("delivery") == "private" else "manual",
             stock=[str(item) for item in (record.get("stock") or []) if str(item)],
             participants=participants,
-            user_groups=user_groups,
+            user_groups=cls._str_dict(record.get("user_groups"), skip_empty=True),
             participant_count=safe_int(record.get("participant_count"), None) or len(participants),
-            pending_items=pending_items,
+            pending_items=cls._str_dict(record.get("pending_items"), skip_empty=True),
             winners=winners,
             min_level=safe_int(record.get("min_level"), None) or 0,
             titles=titles,
@@ -174,32 +163,6 @@ class LotteryStore:
 
     @staticmethod
     def lottery_to_dict(lottery: Lottery) -> dict[str, Any]:
-        return {
-            "id": lottery.id,
-            "group_id": lottery.group_id,
-            "groups": lottery.groups.copy(),
-            "prize": lottery.prize,
-            "copies": lottery.copies,
-            "mode": lottery.mode,
-            "starter": lottery.starter,
-            "label": lottery.label,
-            "delivery": lottery.delivery,
-            "stock": lottery.stock.copy(),
-            "participants": lottery.participants.copy(),
-            "user_groups": lottery.user_groups.copy(),
-            "participant_count": lottery.participant_count,
-            "pending_items": lottery.pending_items.copy(),
-            "winners": [list(item) for item in lottery.winners],
-            "min_level": lottery.min_level,
-            "titles": lottery.titles.copy(),
-            "threshold_all": lottery.threshold_all,
-            "expire_at": lottery.expire_at,
-            "target_count": lottery.target_count,
-            "max_participants": lottery.max_participants,
-            "deadline_label": lottery.deadline_label,
-            "created_at": lottery.created_at,
-            "drawn_at": lottery.drawn_at,
-            "closed": lottery.closed,
-            "closing": lottery.closing,
-            "bot_id": lottery.bot_id,
-        }
+        data = asdict(lottery)
+        data["winners"] = [list(item) for item in lottery.winners]
+        return data

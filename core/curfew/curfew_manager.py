@@ -1,6 +1,7 @@
 """单 Bot 宵禁调度：统一管理多群任务与持久化。"""
 
 import asyncio
+from collections import defaultdict
 
 from aiocqhttp import CQHttp
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -19,22 +20,27 @@ class BotCurfewManager:
         self.store = store
         self.scheduler = scheduler
         self.tasks: dict[str, GroupCurfew] = {}
-        self._group_locks: dict[str, asyncio.Lock] = {}
+        self._group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    def _build_task(self, group_id: str, start_time: str, end_time: str, *, active: bool) -> GroupCurfew:
+        return GroupCurfew(
+            self.bot,
+            group_id,
+            start_time,
+            end_time,
+            self.scheduler,
+            active=active,
+            on_status_change=self._on_status_change,
+            operation_lock=self._group_locks[group_id],
+        )
 
     async def restore_from_store(self):
         """恢复群聊禁言任务（两阶段：先全部登记再启动，避免启动中的保存丢任务）。"""
         restored: list[GroupCurfew] = []
         for group_id, times in self.store.data.get(self.bot_id, {}).items():
             try:
-                cw = GroupCurfew(
-                    self.bot,
-                    group_id,
-                    times["start_time"],
-                    times["end_time"],
-                    self.scheduler,
-                    active=bool(times.get("active", False)),
-                    on_status_change=self._on_status_change,
-                    operation_lock=self._group_locks.setdefault(group_id, asyncio.Lock()),
+                cw = self._build_task(
+                    group_id, times["start_time"], times["end_time"], active=bool(times.get("active", False))
                 )
                 self.tasks[group_id] = cw
                 restored.append(cw)
@@ -57,19 +63,24 @@ class BotCurfewManager:
     async def _save(self):
         self.store.data[self.bot_id] = {
             gid: {
-                "start_time": cw._start_time_str,
-                "end_time": cw._end_time_str,
+                "start_time": cw.start_time,
+                "end_time": cw.end_time,
                 "active": cw.whole_ban_status,
             }
             for gid, cw in self.tasks.items()
         }
         await self.store.save_async()
 
+    def stop_all(self) -> None:
+        """停止当前 Bot 下所有群的定时任务（不改持久化数据）。"""
+        for cw in list(self.tasks.values()):
+            cw.stop_curfew_task()
+
     async def rebind(self, client):
         """平台适配器实例被替换后，把 manager 与所有群任务切到新 client，并按当前窗口重新对齐。"""
         self.bot = client
         for group_id in list(self.tasks):
-            async with self._group_locks.setdefault(group_id, asyncio.Lock()):
+            async with self._group_locks[group_id]:
                 cw = self.tasks.get(group_id)
                 if cw is None:
                     continue
@@ -84,19 +95,10 @@ class BotCurfewManager:
 
     async def enable_curfew(self, group_id: str, start_time: str, end_time: str):
         """创建群聊的宵禁任务；先建新任务成功后再移除旧的，避免中途失败丢任务。"""
-        async with self._group_locks.setdefault(group_id, asyncio.Lock()):
+        async with self._group_locks[group_id]:
             old = self.tasks.get(group_id)
-            cw = GroupCurfew(
-                self.bot,
-                group_id,
-                start_time,
-                end_time,
-                self.scheduler,
-                # 改时间段时沿用当前禁言状态，由 start_curfew_task 按新窗口对齐
-                active=old.whole_ban_status if old is not None else False,
-                on_status_change=self._on_status_change,
-                operation_lock=self._group_locks[group_id],
-            )
+            # 改时间段时沿用当前禁言状态，由 start_curfew_task 按新窗口对齐
+            cw = self._build_task(group_id, start_time, end_time, active=old.whole_ban_status if old else False)
             # 先登记再启动：启动过程中若翻转状态会触发保存，此时必须已在 tasks 中
             self.tasks[group_id] = cw
             try:
@@ -114,13 +116,13 @@ class BotCurfewManager:
 
     async def disable_curfew(self, group_id: str) -> bool:
         """关闭群聊的宵禁任务（窗口内关闭时先解除已生效的全员禁言）"""
-        async with self._group_locks.setdefault(group_id, asyncio.Lock()):
+        async with self._group_locks[group_id]:
             cw = self.tasks.get(group_id)
-            if cw:
-                if not await cw._disable_curfew(notify=False):
-                    raise RuntimeError("解除全员禁言失败，已保留宵禁任务，请稍后重试")
-                cw.stop_curfew_task()
-                self.tasks.pop(group_id)
-                await self._save()
-                return True
-            return False
+            if not cw:
+                return False
+            if not await cw.disable(notify=False):
+                raise RuntimeError("解除全员禁言失败，已保留宵禁任务，请稍后重试")
+            cw.stop_curfew_task()
+            self.tasks.pop(group_id)
+            await self._save()
+            return True

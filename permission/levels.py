@@ -21,13 +21,7 @@ class PermLevel(IntEnum):
     UNKNOWN = 5
 
     def __str__(self):
-        return {
-            PermLevel.SUPERUSER: "超管",
-            PermLevel.OWNER: "群主",
-            PermLevel.ADMIN: "管理员",
-            PermLevel.MEMBER: "成员",
-            PermLevel.UNKNOWN: "未知/无权限",
-        }.get(self, "未知/无权限")
+        return _LEVEL_LABELS.get(self, "未知/无权限")
 
     @classmethod
     def from_str(cls, perm_str: str):
@@ -36,13 +30,19 @@ class PermLevel(IntEnum):
         仅能识别配置中的合法取值；无法识别时返回 None，由调用方决定安全的回退策略，
         避免把恶意/无效配置解析为最低权限等级（UNKNOWN）从而放行所有用户。
         """
-        mapping = {
-            "超管": cls.SUPERUSER,
-            "群主": cls.OWNER,
-            "管理员": cls.ADMIN,
-            "成员": cls.MEMBER,
-        }
-        return mapping.get(str(perm_str or "").strip())
+        return _LABEL_TO_LEVEL.get(str(perm_str or "").strip())
+
+
+_LEVEL_LABELS: dict[PermLevel, str] = {
+    PermLevel.SUPERUSER: "超管",
+    PermLevel.OWNER: "群主",
+    PermLevel.ADMIN: "管理员",
+    PermLevel.MEMBER: "成员",
+    PermLevel.UNKNOWN: "未知/无权限",
+}
+_LABEL_TO_LEVEL: dict[str, PermLevel] = {
+    label: level for level, label in _LEVEL_LABELS.items() if level is not PermLevel.UNKNOWN
+}
 
 
 def evaluate_perm(

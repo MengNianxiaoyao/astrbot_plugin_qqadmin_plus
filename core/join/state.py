@@ -30,15 +30,15 @@ def pending_ttl_secs(value: object) -> float:
 
 # 待审批登记落盘文件名：重启后恢复，避免未决申请丢失
 PENDING_FILE = "join_pending.json"
+_FAIL_TTL = 86400
 
 
 class JoinState:
     """进群模块的运行时状态：失败计数、待审批登记、跨群申请记录。"""
 
     def __init__(self, data_dir: Path | None = None):
-        # 进群尝试计数：{账号_群_QQ: 次数}，带 24h 过期
-        self.fail: dict[str, int] = {}
-        self.fail_time: dict[str, float] = {}
+        # 进群尝试计数：{(账号, 群, QQ): (次数, 最近失败时间戳)}，带 24h 过期
+        self._fails: dict[tuple[str, str, str], tuple[int, float]] = {}
         # 待人工审批的进群申请：{账号:通知消息ID: {flag, gid, uid, nickname, ts}}，落盘重启可恢复
         self.pending: dict[str, dict] = {}
         self._pending_dirty = False
@@ -48,33 +48,31 @@ class JoinState:
         # 跨群申请记录：{(account, uid): {gid: {flag, ts, name}}}
         self.applied: dict[tuple[str, str], dict[str, dict]] = {}
 
-    def fail_count(self, key: str, now: float | None = None) -> int:
+    def fail_count(self, account: str, gid: str, uid: str, now: float | None = None) -> int:
         """读取失败计数（含 24h 过期语义，只读不 mutation）。"""
         now = time.time() if now is None else now
-        if key in self.fail_time and now - self.fail_time[key] > 86400:
+        entry = self._fails.get((account, gid, uid))
+        if entry is None or now - entry[1] > _FAIL_TTL:
             return 0
-        return self.fail.get(key, 0)
+        return entry[0]
 
-    def record_fail(self, key: str, now: float | None = None) -> int:
+    def record_fail(self, account: str, gid: str, uid: str, now: float | None = None) -> int:
         """失败计数 +1（含 24h 过期语义），返回累加后的次数。"""
         now = time.time() if now is None else now
-        if key in self.fail_time and now - self.fail_time[key] > 86400:
-            self.fail.pop(key, None)
-        self.fail[key] = self.fail.get(key, 0) + 1
-        self.fail_time[key] = now
-        return self.fail[key]
+        count = self.fail_count(account, gid, uid, now) + 1
+        self._fails[(account, gid, uid)] = (count, now)
+        return count
 
-    def clear_fail(self, key: str):
+    def clear_fail(self, account: str, gid: str, uid: str) -> None:
         """清零指定键的失败计数。"""
-        self.fail.pop(key, None)
-        self.fail_time.pop(key, None)
+        self._fails.pop((account, gid, uid), None)
 
     def fresh_entries(
         self, gid: str, account: str, now: float | None = None, ttl: float = PENDING_TTL
     ) -> list[tuple[str, dict]]:
         """本账号本群的新鲜申请，含无账号旧记录；同一申请发送多份通知只计一次。"""
         now = time.time() if now is None else now
-        entries = {}
+        entries: dict[str, tuple[str, dict]] = {}
         for key, record in self.pending.items():
             if record.get("account") in (None, "", account) and record["gid"] == gid and now - record["ts"] < ttl:
                 entries.setdefault(record["flag"], (key, record))
@@ -88,6 +86,34 @@ class JoinState:
         if keys:
             self._save_pending()
         return len(keys)
+
+    def drop_pending_by_flag(self, flag: str, account: str = "") -> int:
+        """清除指定账号下同 flag 的全部待审批登记。"""
+        return self.drop_pending(lambda _k, r: r["flag"] == flag and r.get("account", "") == account)
+
+    def drop_pending_by_users(self, gid: str, uids: set[str], account: str = "", *, include_legacy: bool = False) -> int:
+        """批量清除指定群下多个用户的待审批登记（单次落盘）。"""
+        if not uids:
+            return 0
+        allowed_accounts = (None, "", account) if include_legacy else (account,)
+        return self.drop_pending(
+            lambda _k, r: r["gid"] == gid and r["uid"] in uids and r.get("account", "") in allowed_accounts
+        )
+
+    def has_pending(self, key: str, account: str = "") -> bool:
+        return f"{account}:{key}" in self.pending
+
+    def find_pending(self, account: str, reply_id: str | None = None, flag: str | None = None) -> dict | None:
+        """按引用消息 ID（兼容无账号旧键）或 flag 查找已登记的待审批记录。"""
+        if reply_id:
+            if entry := self.pending.get(f"{account}:{reply_id}") or self.pending.get(reply_id):
+                return entry
+        if flag:
+            return next(
+                (r for r in self.pending.values() if r["flag"] == flag and r.get("account") == account),
+                None,
+            )
+        return None
 
     def _trim_pending(self) -> None:
         """同一申请的占位和管理员通知共用一个名额，淘汰时一起删除。"""

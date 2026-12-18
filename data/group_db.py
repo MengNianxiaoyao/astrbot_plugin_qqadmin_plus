@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
-@dataclass
+@dataclass(slots=True)
 class _AccountStore:
     """单个插件账号的数据库与内存缓存。"""
 
@@ -86,23 +86,37 @@ class QQAdminDB:
             self._initialized = True
             logger.info("QQAdminDB initialized (per-account stores, legacy shared %d)", len(self._shared))
 
+    @staticmethod
+    def _open_conn(path: Path | str) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @staticmethod
+    def _parse_json_dict(raw: str, err_msg: str, *args: object) -> dict | None:
+        try:
+            data = json.loads(raw)
+        except Exception:
+            logger.exception(err_msg, *args)
+            return None
+        return data if isinstance(data, dict) else None
+
     def _load_legacy_shared(self) -> None:
         """读取旧版单库中共享账号 "" 的配置，作为 adopt 前的读取兜底。"""
         path = self.legacy_db_path
         if not path.exists():
             return
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = self._open_conn(path)
         try:
             columns = self._table_columns(conn, "groups")
             if not columns:
                 return
-            if "account" in columns:
-                rows = conn.execute("SELECT group_id, data FROM groups WHERE account = ''").fetchall()
-            else:
-                # 更老的库没有 account 列，全部视为共享行
-                rows = conn.execute("SELECT group_id, data FROM groups").fetchall()
-            for row in rows:
+            query = (
+                "SELECT group_id, data FROM groups WHERE account = ''"
+                if "account" in columns
+                else "SELECT group_id, data FROM groups"
+            )
+            for row in conn.execute(query).fetchall():
                 self._ingest_shared_row(row)
         finally:
             conn.close()
@@ -111,12 +125,8 @@ class QQAdminDB:
         gid = str(row["group_id"] or "")
         if not gid:
             return
-        try:
-            data = json.loads(row["data"])
-        except Exception:
-            logger.exception("解析共享群配置失败: %s", gid)
-            return
-        if not isinstance(data, dict):
+        data = self._parse_json_dict(row["data"], "解析共享群配置失败: %s", gid)
+        if data is None:
             return
         if self.FOLLOW_DEFAULT_MARKER not in data:
             if self._legacy_values_match_defaults(data):
@@ -128,8 +138,7 @@ class QQAdminDB:
 
     def _store(self, account: str) -> _AccountStore:
         account = str(account or "")
-        store = self._stores.get(account)
-        if store is not None:
+        if (store := self._stores.get(account)) is not None:
             return store
 
         if not account:
@@ -138,8 +147,7 @@ class QQAdminDB:
         else:
             path = account_storage_dir(self.data_dir, account) / "groups.db"
             path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = self._open_conn(path)
         conn.execute(_GROUPS_SCHEMA)
         conn.execute(_ACCOUNT_DEFAULT_SCHEMA)
         conn.execute(_META_SCHEMA)
@@ -159,23 +167,11 @@ class QQAdminDB:
     def _load_store_rows(self, store: _AccountStore) -> None:
         for row in store.conn.execute("SELECT group_id, data FROM groups;"):
             gid = str(row["group_id"] or "")
-            try:
-                data = json.loads(row["data"])
-            except Exception:
-                logger.exception("解析群配置失败: %s/%s", store.account, gid)
-                continue
-            if isinstance(data, dict):
+            if (data := self._parse_json_dict(row["data"], "解析群配置失败: %s/%s", store.account, gid)) is not None:
                 store.cache[gid] = data
 
-        row = store.conn.execute("SELECT data FROM account_default WHERE id = 1;").fetchone()
-        if row is not None:
-            try:
-                data = json.loads(row["data"])
-            except Exception:
-                logger.exception("解析账号默认模板失败: %s", store.account)
-            else:
-                if isinstance(data, dict):
-                    store.account_default = data
+        if (row := store.conn.execute("SELECT data FROM account_default WHERE id = 1;").fetchone()) is not None:
+            store.account_default = self._parse_json_dict(row["data"], "解析账号默认模板失败: %s", store.account)
 
         # 已迁移过共享行的账号在重启后不再回退旧库，避免重置被共享行复活
         adopted = store.conn.execute("SELECT value FROM meta WHERE key = 'legacy_adopted';").fetchone()
@@ -185,11 +181,9 @@ class QQAdminDB:
         path = self.legacy_db_path
         if not store.account or not path.exists():
             return
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = self._open_conn(path)
         try:
-            columns = self._table_columns(conn, "groups")
-            if "account" in columns:
+            if "account" in self._table_columns(conn, "groups"):
                 rows = conn.execute("SELECT group_id, data FROM groups WHERE account = ?", (store.account,)).fetchall()
                 migrated: list[str] = []
                 for row in rows:
@@ -199,12 +193,8 @@ class QQAdminDB:
                     if gid in store.cache:
                         migrated.append(gid)
                         continue
-                    try:
-                        data = json.loads(row["data"])
-                    except Exception:
-                        logger.exception("迁移群配置失败: %s/%s", store.account, gid)
-                        continue
-                    if isinstance(data, dict):
+                    data = self._parse_json_dict(row["data"], "迁移群配置失败: %s/%s", store.account, gid)
+                    if data is not None:
                         store.cache[gid] = data
                         self._save_to_db(store, gid, data)
                         migrated.append(gid)
@@ -218,20 +208,16 @@ class QQAdminDB:
             if self._table_columns(conn, "account_defaults"):
                 row = conn.execute("SELECT data FROM account_defaults WHERE account = ?", (store.account,)).fetchone()
                 if row is not None:
-                    if store.account_default is not None:
+                    should_delete = store.account_default is not None
+                    if not should_delete:
+                        data = self._parse_json_dict(row["data"], "迁移账号默认模板失败: %s", store.account)
+                        if data is not None:
+                            store.account_default = data
+                            self._save_account_default(store, data)
+                            should_delete = True
+                    if should_delete:
                         conn.execute("DELETE FROM account_defaults WHERE account = ?", (store.account,))
                         conn.commit()
-                    else:
-                        try:
-                            data = json.loads(row["data"])
-                        except Exception:
-                            logger.exception("迁移账号默认模板失败: %s", store.account)
-                        else:
-                            if isinstance(data, dict):
-                                store.account_default = data
-                                self._save_account_default(store, data)
-                                conn.execute("DELETE FROM account_defaults WHERE account = ?", (store.account,))
-                                conn.commit()
         finally:
             conn.close()
         self._drop_legacy_db_if_empty()
@@ -307,72 +293,67 @@ class QQAdminDB:
         path = self.legacy_db_path
         if not path.exists():
             return
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = self._open_conn(path)
         try:
             columns = self._table_columns(conn, "groups")
             if not columns:
                 return
-            if "account" in columns:
-                conn.execute("DELETE FROM groups WHERE account = ''")
-            else:
-                conn.execute("DELETE FROM groups")
+            conn.execute("DELETE FROM groups WHERE account = ''" if "account" in columns else "DELETE FROM groups")
             conn.commit()
         finally:
             conn.close()
 
-    def _drop_legacy_db_if_empty(self) -> None:
-        """旧库已无待迁移行时删除文件，避免与账号库内容重复。"""
-        path = self.legacy_db_path
+    def _remove_db_if_empty(
+        self,
+        path: Path,
+        tables: tuple[str, ...],
+        *,
+        warn_non_empty: str | None = None,
+        fail_msg: str,
+        removed_msg: str,
+    ) -> None:
         if not path.exists():
             return
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = self._open_conn(path)
         try:
-            remaining = 0
-            if self._table_columns(conn, "groups"):
-                remaining += conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
-            if self._table_columns(conn, "account_defaults"):
-                remaining += conn.execute("SELECT COUNT(*) FROM account_defaults").fetchone()[0]
+            remaining = sum(
+                conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in tables
+                if self._table_columns(conn, table)
+            )
         finally:
             conn.close()
         if remaining:
+            if warn_non_empty:
+                logger.warning(warn_non_empty, remaining, path.name)
             return
         for suffix in ("", "-wal", "-shm"):
             candidate = path.with_name(path.name + suffix)
             try:
                 candidate.unlink(missing_ok=True)
             except OSError as exc:
-                logger.warning("删除已迁移的旧库失败 %s: %s", candidate.name, exc)
+                logger.warning(fail_msg, candidate.name, exc)
                 return
-        logger.info("QQAdminDB removed migrated legacy db: %s", path.name)
+        logger.info(removed_msg, path.name)
+
+    def _drop_legacy_db_if_empty(self) -> None:
+        """旧库已无待迁移行时删除文件，避免与账号库内容重复。"""
+        self._remove_db_if_empty(
+            self.legacy_db_path,
+            ("groups", "account_defaults"),
+            fail_msg="删除已迁移的旧库失败 %s: %s",
+            removed_msg="QQAdminDB removed migrated legacy db: %s",
+        )
 
     def cleanup_root_store(self) -> None:
         """删除旧版为空账号误建在数据根目录的空 groups.db。"""
-        path = self.data_dir / "groups.db"
-        if not path.exists():
-            return
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        try:
-            remaining = 0
-            if self._table_columns(conn, "groups"):
-                remaining += conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
-            if self._table_columns(conn, "account_default"):
-                remaining += conn.execute("SELECT COUNT(*) FROM account_default").fetchone()[0]
-        finally:
-            conn.close()
-        if remaining:
-            logger.warning("数据根目录的 groups.db 仍有 %d 行，未删除: %s", remaining, path.name)
-            return
-        for suffix in ("", "-wal", "-shm"):
-            candidate = path.with_name(path.name + suffix)
-            try:
-                candidate.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("删除空 groups.db 失败 %s: %s", candidate.name, exc)
-                return
-        logger.info("已删除数据根目录的空 groups.db: %s", path.name)
+        self._remove_db_if_empty(
+            self.data_dir / "groups.db",
+            ("groups", "account_default"),
+            warn_non_empty="数据根目录的 groups.db 仍有 %d 行，未删除: %s",
+            fail_msg="删除空 groups.db 失败 %s: %s",
+            removed_msg="已删除数据根目录的空 groups.db: %s",
+        )
 
     # ============================== 默认模板 ==============================
 
@@ -443,15 +424,11 @@ class QQAdminDB:
 
     def _legacy_values_match_defaults(self, data: dict) -> bool:
         """仅供迁移：无 marker 历史行按值判定（迁移后不再使用）。"""
-        clean = {key: value for key, value in data.items() if key != self.FOLLOW_DEFAULT_MARKER}
-        if not clean:
-            return True
-        for key, value in clean.items():
-            if key not in self.default_cfg:
-                return False
-            if value != self.default_cfg[key]:
-                return False
-        return True
+        return all(
+            key in self.default_cfg and value == self.default_cfg[key]
+            for key, value in data.items()
+            if key != self.FOLLOW_DEFAULT_MARKER
+        )
 
     def _is_follow_default_data(self, data: dict | None) -> bool:
         # 迁移已消除无 marker 行：显式记录必带 marker=False，其余一律跟随。
@@ -553,26 +530,12 @@ class QQAdminDB:
         for store in self._stores.values():
             self._invalidate_store(store)
 
-    def invalidate_account_snapshots(self, account: str) -> None:
-        """某账号的默认模板变化后，只清该账号的群快照。"""
-        store = self._stores.get(str(account))
-        if store is not None:
-            self._invalidate_store(store)
-
     # ============================== API ==============================
 
     async def get(self, gid: str, field: str, default=None, *, account: str):
         """读字段；快照已按默认模板补齐，返回拷贝避免调用方改动缓存。"""
         snapshot = self.get_group_snapshot(gid, account=account)
         return copy.deepcopy(snapshot.get(field, default))
-
-    async def set(self, gid: str, field: str, value, *, account: str):
-        """写入字段"""
-        store = self._store(account)
-        async with store.write_lock:
-            data = self._record_for_update(store, str(gid))
-            data[field] = value
-            self._save_to_db(store, gid, data)
 
     async def replace_group(self, gid: str, data: dict, *, account: str):
         store = self._store(account)

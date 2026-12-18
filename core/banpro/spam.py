@@ -51,31 +51,27 @@ class SpamDetector:
             return
 
         group_times = self.msg_timestamps.setdefault(key, {})
-        timestamps = group_times.get(sender_id)
-        if timestamps is None:
-            timestamps = group_times[sender_id] = deque()
+        timestamps = group_times.setdefault(sender_id, deque())
         timestamps.append(now)
-        count = SPAM_COUNT
-        interval_thr = SPAM_INTERVAL
-        # 手动按 count 裁剪，保持窗口只保留最近 SPAM_COUNT 条
-        while len(timestamps) > count:
+        # 手动按 SPAM_COUNT 裁剪，保持窗口只保留最近 SPAM_COUNT 条
+        while len(timestamps) > SPAM_COUNT:
             timestamps.popleft()
-        if len(timestamps) == count:
-            if all(later - earlier < interval_thr for earlier, later in pairwise(timestamps)):
-                # 提前写入禁止标记，防止并发重复禁
-                self.last_banned_time.setdefault(key, {})[sender_id] = now
-
-                try:
-                    await event.bot.set_group_ban(
-                        group_id=int(group_id),
-                        user_id=int(sender_id),
-                        duration=ban_time,
-                    )
-                    nickname = await get_nickname(event, sender_id)
-                    await event.send(event.plain_result(f"检测到{nickname}刷屏，已禁言"))
-                except Exception:
-                    logger.error(f"bot在群{group_id}权限不足，禁言失败")
-                timestamps.clear()
+        if len(timestamps) == SPAM_COUNT and all(
+            later - earlier < SPAM_INTERVAL for earlier, later in pairwise(timestamps)
+        ):
+            # 提前写入禁止标记，防止并发重复禁
+            self.last_banned_time.setdefault(key, {})[sender_id] = now
+            try:
+                await event.bot.set_group_ban(
+                    group_id=int(group_id),
+                    user_id=int(sender_id),
+                    duration=ban_time,
+                )
+                nickname = await get_nickname(event, sender_id)
+                await event.send(event.plain_result(f"检测到{nickname}刷屏，已禁言"))
+            except Exception:
+                logger.error(f"bot在群{group_id}权限不足，禁言失败")
+            timestamps.clear()
 
         self._sweep(key, ban_time, now)
 

@@ -9,6 +9,7 @@
 """
 
 from collections.abc import Awaitable, Callable, Mapping
+from functools import wraps
 from typing import Any
 
 from astrbot.api import logger
@@ -46,79 +47,29 @@ class QQAdminWebController:
         self.service = QQAdminPageService(cfg, db, group_cache, global_list, banpro, permissions, join_state, context)
 
     def register_routes(self) -> None:
-        routes = [
-            (
-                "/ping",
-                self.page_ping,
-                ["GET"],
-                "Page ping",
-            ),
-            (
-                "/settings/bootstrap",
-                self.page_bootstrap,
-                ["GET"],
-                "Load settings page bootstrap data",
-            ),
-            (
-                "/settings/groups/refresh",
-                self.page_refresh_groups,
-                ["POST"],
-                "Refresh QQ group list",
-            ),
+        routes = (
+            ("/ping", self.page_ping, ["GET"], "Page ping"),
+            ("/settings/bootstrap", self.page_bootstrap, ["GET"], "Load settings page bootstrap data"),
+            ("/settings/groups/refresh", self.page_refresh_groups, ["POST"], "Refresh QQ group list"),
             (
                 "/settings/groups/calibrate",
                 self.page_calibrate_groups,
                 ["POST"],
                 "Calibrate cached QQ groups with live details",
             ),
-            (
-                "/settings/groups/roles",
-                self.page_refresh_group_roles,
-                ["POST"],
-                "Load bot roles for QQ groups",
-            ),
-            (
-                "/settings/group",
-                self.page_get_group,
-                ["GET"],
-                "Load one group config",
-            ),
-            (
-                "/settings/group",
-                self.page_update_group,
-                ["POST"],
-                "Update one group config",
-            ),
-            (
-                "/settings/group/reset",
-                self.page_reset_group,
-                ["POST"],
-                "Reset one group config",
-            ),
-            (
-                "/settings/global-list",
-                self.page_get_global_lists,
-                ["GET"],
-                "Get global allow/block lists",
-            ),
-            (
-                "/settings/global-list",
-                self.page_update_global_list,
-                ["POST"],
-                "Update global allow/block list",
-            ),
+            ("/settings/groups/roles", self.page_refresh_group_roles, ["POST"], "Load bot roles for QQ groups"),
+            ("/settings/group", self.page_get_group, ["GET"], "Load one group config"),
+            ("/settings/group", self.page_update_group, ["POST"], "Update one group config"),
+            ("/settings/group/reset", self.page_reset_group, ["POST"], "Reset one group config"),
+            ("/settings/global-list", self.page_get_global_lists, ["GET"], "Get global allow/block lists"),
+            ("/settings/global-list", self.page_update_global_list, ["POST"], "Update global allow/block list"),
             (
                 "/settings/global-ban-words",
                 self.page_get_global_ban_words,
                 ["GET"],
                 "Get global and available builtin ban words",
             ),
-            (
-                "/settings/global-ban-words",
-                self.page_update_global_ban_words,
-                ["POST"],
-                "Update global ban words",
-            ),
+            ("/settings/global-ban-words", self.page_update_global_ban_words, ["POST"], "Update global ban words"),
             (
                 "/settings/global-ban-words/import",
                 self.page_import_builtin_ban_words,
@@ -131,46 +82,21 @@ class QQAdminWebController:
                 ["POST"],
                 "Restore global ban words from builtin ban words",
             ),
-            (
-                "/settings/pending",
-                self.page_get_pending,
-                ["GET"],
-                "List pending join approvals",
-            ),
-            (
-                "/settings/pending/drop",
-                self.page_drop_pending_entry,
-                ["POST"],
-                "Drop one pending join approval",
-            ),
+            ("/settings/pending", self.page_get_pending, ["GET"], "List pending join approvals"),
+            ("/settings/pending/drop", self.page_drop_pending_entry, ["POST"], "Drop one pending join approval"),
             (
                 "/settings/pending/drop-stale",
                 self.page_drop_pending_stale,
                 ["POST"],
                 "Drop expired pending join approvals",
             ),
-            (
-                "/settings/pending/approve",
-                self.page_approve_pending,
-                ["POST"],
-                "Approve a pending join request",
-            ),
-            (
-                "/settings/pending/reject",
-                self.page_reject_pending,
-                ["POST"],
-                "Reject a pending join request",
-            ),
-        ]
+            ("/settings/pending/approve", self.page_approve_pending, ["POST"], "Approve a pending join request"),
+            ("/settings/pending/reject", self.page_reject_pending, ["POST"], "Reject a pending join request"),
+        )
         for path, handler, methods, desc in routes:
             wrapped = self._wrap_handler(handler)
             self._handlers.add(wrapped)
-            self.context.register_web_api(
-                f"/{self.plugin_name}{path}",
-                wrapped,
-                methods,
-                desc,
-            )
+            self.context.register_web_api(f"/{self.plugin_name}{path}", wrapped, methods, desc)
 
     def unregister_routes(self) -> None:
         """AstrBot 4.30.4 没有注销方法，只移除本实例持有的回调。"""
@@ -191,14 +117,14 @@ class QQAdminWebController:
     @staticmethod
     def _parse_flag(payload: Any, key: str, default: bool) -> bool:
         """解析 0/1 开关参数：缺省或无法识别时回退到 default。"""
-        value = parse_bool(payload.get(key))
-        return default if value is None else value
+        return bool(parse_bool(payload.get(key), default=default))
 
     @staticmethod
     def _account(source: Mapping[str, Any]) -> str:
         return str(source.get("account") or "").strip()
 
     def _wrap_handler(self, handler: Callable[[], Awaitable]) -> Callable[[], Awaitable]:
+        @wraps(handler)
         async def wrapped():
             try:
                 return await handler()
@@ -208,7 +134,6 @@ class QQAdminWebController:
                 logger.exception("QQAdmin page request failed")
                 return error_response("服务器内部错误，请查看插件日志", status_code=500)
 
-        wrapped.__name__ = handler.__name__
         return wrapped
 
     async def page_ping(self):

@@ -25,6 +25,13 @@ from ..utils import TTLCache, get_group_member, get_nickname, resolve_target_ids
 from .levels import PermLevel, evaluate_perm
 
 
+_ROLE_TO_LEVEL: dict[str, PermLevel] = {
+    "owner": PermLevel.OWNER,
+    "admin": PermLevel.ADMIN,
+    "member": PermLevel.MEMBER,
+}
+
+
 class PermissionManager:
     def __init__(self, config: PluginConfig, db: QQAdminDB):
         self.cfg = config
@@ -51,20 +58,10 @@ class PermissionManager:
         if cached is not None:
             return cached
         info = await get_group_member(event.bot, group_id, user_id)
-        role = info.get("role", "unknown")
-        match role:
-            case "owner":
-                lvl = PermLevel.OWNER
-            case "admin":
-                lvl = PermLevel.ADMIN
-            case "member":
-                lvl = PermLevel.MEMBER
-            case _:
-                lvl = PermLevel.UNKNOWN
+        lvl = _ROLE_TO_LEVEL.get(info.get("role", ""), PermLevel.UNKNOWN)
         # 查不到角色（接口超时/空结果）不缓存，避免短时间内连续误判
-        if lvl == PermLevel.UNKNOWN:
-            return lvl
-        self._perm_cache.set(cache_key, lvl)
+        if lvl != PermLevel.UNKNOWN:
+            self._perm_cache.set(cache_key, lvl)
         return lvl
 
     async def bot_level_for(self, event: AiocqhttpMessageEvent, required: PermLevel) -> PermLevel:
@@ -272,52 +269,30 @@ def perm_required(
             service = permission_manager_for(plugin_instance)
             if service is None:
                 logger.error(f"PermissionManager 未装配（尝试访问权限项：{actual_perm_key}）")
-                yield event.plain_result("内部错误：权限系统未正确加载")
-                event.stop_event()
+                block: str | None = "内部错误：权限系统未正确加载"
+            elif event.get_platform_name() != "aiocqhttp":
                 return
-
-            # 仅限 aiocqhttp
-            if event.get_platform_name() != "aiocqhttp":
-                return
-
-            # 私聊处理：超管 + 命令显式放行才可执行，其余拒绝
-            if event.is_private_chat():
+            elif event.is_private_chat():
+                # 私聊处理：超管 + 命令显式放行才可执行，其余拒绝
                 if str(event.get_sender_id()) not in (service.cfg.admins_id or []):
-                    yield event.plain_result("该命令仅支持在群聊中使用")
-                    event.stop_event()
-                    return
-                if not allow_private:
-                    yield event.plain_result("该命令不支持私聊使用，请在群聊中使用")
-                    event.stop_event()
-                    return
-                async for item in _run(func, plugin_instance, event, *args, **kwargs):
-                    yield item
-                return
-
-            # 固定成员可用的公开命令：不读用户权限配置；Bot 仅需成员的直接放行，
-            # 更高要求才查询 Bot 自身等级
-            if public:
+                    block = "该命令仅支持在群聊中使用"
+                elif not allow_private:
+                    block = "该命令不支持私聊使用，请在群聊中使用"
+                else:
+                    block = None
+            elif public:
+                # 公开命令不读用户权限配置；Bot 为 UNKNOWN（查不到）时由 OneBot 接口兜底
                 bot_level = await service.bot_level_for(event, bot_perm)
-                # UNKNOWN 是“查不到”而非“确认不足”：公开命令直接尝试，
-                # 由 OneBot 接口兜底，避免接口偶发超时误报“我没…权限”。
-                if bot_level != PermLevel.UNKNOWN and bot_level > bot_perm:
-                    yield event.plain_result(f"我没{bot_perm}权限")
-                    event.stop_event()
-                    return
-                async for item in _run(func, plugin_instance, event, *args, **kwargs):
-                    yield item
-                return
+                block = f"我没{bot_perm}权限" if bot_level != PermLevel.UNKNOWN and bot_level > bot_perm else None
+            else:
+                block = await service.perm_block(
+                    event, bot_perm=bot_perm, perm_key=actual_perm_key, check_at=check_at, check_quote=check_quote
+                )
 
-            # 判断权限
-            result = await service.perm_block(
-                event, bot_perm=bot_perm, perm_key=actual_perm_key, check_at=check_at, check_quote=check_quote
-            )
-            if result:
-                yield event.plain_result(result)
+            if block:
+                yield event.plain_result(block)
                 event.stop_event()
                 return
-
-            # 执行原始方法
             async for item in _run(func, plugin_instance, event, *args, **kwargs):
                 yield item
 

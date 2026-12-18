@@ -3,6 +3,7 @@
 import asyncio
 import copy
 from pathlib import Path
+from typing import Any
 
 from astrbot.api import logger
 
@@ -15,8 +16,8 @@ class CurfewStore:
     def __init__(self, file: Path):
         self.file = file
         self._lock = asyncio.Lock()
-        # {"bot_id": {"group_id": {"start_time", "end_time"}}
-        self.data: dict[str, dict[str, dict[str, str]]] = {}
+        # {"bot_id": {"group_id": {"start_time", "end_time", "active"}}}
+        self.data: dict[str, dict[str, dict[str, Any]]] = {}
 
     def load(self) -> dict[str, dict]:
         data = load_json(self.file, {})

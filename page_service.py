@@ -22,11 +22,12 @@ from .core.join.state import PENDING_DEFAULT_DAYS, JoinState, pending_ttl_secs
 from .data import QQAdminDB, QQAdminGlobalList
 from .group_cache import QQGroupInfoCache, iter_aiocqhttp_clients
 from .permission import PermissionManager
-from .utils import parse_bool
+from .utils import parse_bool, safe_int
 
 DEFAULT_GROUP_ID = "__default__"
 ACCOUNT_DEFAULT_GROUP_ID = "__account_default__"
 FOLLOW_DEFAULT_KEY = "follow_default"
+_OVERLAY_KEYS = ("admin_audit", "random_ban_time", "vote_ban", "llm_get_msg_count", "perms")
 
 
 class QQAdminPageService:
@@ -222,23 +223,40 @@ class QQAdminPageService:
 
         return result
 
+    async def _ensure_group_alive(self, account: str, group_id: str, group_info: dict[str, Any]) -> None:
+        if self.group_cache.is_stale_group(account, group_info):
+            await self.group_cache.delete_group_data(account, group_id)
+            raise ValueError(f"group {group_id} no longer exists and has been deleted")
+
+    def _sanitize_group_config(
+        self,
+        payload: dict[str, Any],
+        current: dict[str, Any],
+        *,
+        follow_default: bool = False,
+    ) -> dict[str, Any]:
+        return self._sanitize_value(
+            payload,
+            {"type": "object", "items": self.group_schema},
+            {FOLLOW_DEFAULT_KEY: follow_default, **current},
+        )
+
     async def get_group_config(
         self,
         account: str,
         group_id: str,
         force: bool = False,
     ) -> dict[str, Any]:
-        if str(group_id).strip() == DEFAULT_GROUP_ID:
+        gid = str(group_id).strip()
+        if gid == DEFAULT_GROUP_ID:
             return self.get_default_group_config()
-        if str(group_id).strip() == ACCOUNT_DEFAULT_GROUP_ID:
+        if gid == ACCOUNT_DEFAULT_GROUP_ID:
             return self.get_account_default_group_config(self._require_account(account))
 
         account = self._require_account(account)
-        group_id = self._normalize_group_id(group_id)
+        group_id = self._normalize_group_id(gid)
         group_info = await self.group_cache.get_group(account, group_id, force=force)
-        if self.group_cache.is_stale_group(account, group_info):
-            await self.group_cache.delete_group_data(account, group_id)
-            raise ValueError(f"group {group_id} no longer exists and has been deleted")
+        await self._ensure_group_alive(account, group_id, group_info)
         return self._group_payload(account, group_id, group_info)
 
     def _group_payload(self, account: str, group_id: str, group_info: dict[str, Any]) -> dict[str, Any]:
@@ -259,22 +277,19 @@ class QQAdminPageService:
         group_id: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        if str(group_id).strip() == DEFAULT_GROUP_ID:
+        gid = str(group_id).strip()
+        if gid == DEFAULT_GROUP_ID:
             return await self.update_default_group_config(payload)
-        if str(group_id).strip() == ACCOUNT_DEFAULT_GROUP_ID:
+        if gid == ACCOUNT_DEFAULT_GROUP_ID:
             return await self.update_account_default_group_config(self._require_account(account), payload)
 
         account = self._require_account(account)
-        group_id = self._normalize_group_id(group_id)
+        group_id = self._normalize_group_id(gid)
         current = self.db.get_group_snapshot(group_id, account=account)
-        follow_default_current = self.db.is_group_follow_default(group_id, account=account)
-        sanitized = self._sanitize_value(
-            payload,
-            {"type": "object", "items": self.group_schema},
-            {FOLLOW_DEFAULT_KEY: follow_default_current, **current},
+        sanitized = self._sanitize_group_config(
+            payload, current, follow_default=self.db.is_group_follow_default(group_id, account=account)
         )
-        follow_default = bool(sanitized.pop(FOLLOW_DEFAULT_KEY, True))
-        if follow_default:
+        if sanitized.pop(FOLLOW_DEFAULT_KEY, True):
             await self.db.follow_default(group_id, account=account)
         else:
             await self.db.replace_group(group_id, sanitized, account=account)
@@ -284,22 +299,20 @@ class QQAdminPageService:
         group_info = self.group_cache.get_cached_group(account, group_id)
         if group_info is None:
             group_info = await self.group_cache.get_group(account, group_id, force=False)
-        if self.group_cache.is_stale_group(account, group_info):
-            await self.group_cache.delete_group_data(account, group_id)
-            raise ValueError(f"group {group_id} no longer exists and has been deleted")
-
+        await self._ensure_group_alive(account, group_id, group_info)
         return self._group_payload(account, group_id, group_info)
 
     async def reset_group_config(self, account: str, group_id: str) -> dict[str, Any]:
-        if str(group_id).strip() == DEFAULT_GROUP_ID:
+        gid = str(group_id).strip()
+        if gid == DEFAULT_GROUP_ID:
             raise ValueError("global default group does not support reset")
 
         account = self._require_account(account)
-        if str(group_id).strip() == ACCOUNT_DEFAULT_GROUP_ID:
+        if gid == ACCOUNT_DEFAULT_GROUP_ID:
             await self.db.reset_account_default(account)
             return self.get_account_default_group_config(account)
 
-        group_id = self._normalize_group_id(group_id)
+        group_id = self._normalize_group_id(gid)
         await self.db.follow_default(group_id, account=account)
         self.group_cache.invalidate(account, group_id)
         return await self.get_group_config(account, group_id)
@@ -315,16 +328,9 @@ class QQAdminPageService:
     def get_account_default_group_config(self, account: str) -> dict[str, Any]:
         return self.get_account_default_group_entry(account)
 
-    async def update_default_group_config(
-        self,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
+    async def update_default_group_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         current = copy.deepcopy(self.cfg.build_group_default_config())
-        sanitized = self._sanitize_value(
-            payload,
-            {"type": "object", "items": self.group_schema},
-            {FOLLOW_DEFAULT_KEY: False, **current},
-        )
+        sanitized = self._sanitize_group_config(payload, current)
         sanitized.pop(FOLLOW_DEFAULT_KEY, None)
         self._apply_group_level_updates(sanitized)
         self.db.default_cfg = self.cfg.build_group_default_config()
@@ -335,17 +341,8 @@ class QQAdminPageService:
         self.group_cache.invalidate_all()
         return self.get_default_group_config()
 
-    async def update_account_default_group_config(
-        self,
-        account: str,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        current = self.db.effective_default(account)
-        sanitized = self._sanitize_value(
-            payload,
-            {"type": "object", "items": self.group_schema},
-            {FOLLOW_DEFAULT_KEY: False, **current},
-        )
+    async def update_account_default_group_config(self, account: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sanitized = self._sanitize_group_config(payload, self.db.effective_default(account))
         sanitized.pop(FOLLOW_DEFAULT_KEY, None)
         await self.db.set_account_default(account, sanitized)
         return self.get_account_default_group_config(account)
@@ -535,14 +532,7 @@ class QQAdminPageService:
         self.permissions.refresh(self.cfg, self.db)
 
     def _get_group_overlay_schema(self) -> dict[str, Any]:
-        keys = [
-            "admin_audit",
-            "random_ban_time",
-            "vote_ban",
-            "llm_get_msg_count",
-            "perms",
-        ]
-        return {key: copy.deepcopy(self.schema[key]) for key in keys if key in self.schema}
+        return {key: copy.deepcopy(self.schema[key]) for key in _OVERLAY_KEYS if key in self.schema}
 
     @staticmethod
     def _merge_dict(target: dict[str, Any], source: dict[str, Any] | None) -> None:
@@ -551,73 +541,50 @@ class QQAdminPageService:
         target.clear()
         target.update(copy.deepcopy(source))
 
-    def _sanitize_value(
-        self,
-        value: Any,
-        schema: dict[str, Any],
-        current: Any = None,
-    ) -> Any:
-        field_type = schema.get("type", "string")
-
-        if field_type == "object":
-            items = schema.get("items", {})
-            payload = value if isinstance(value, dict) else {}
-            current_map = current if isinstance(current, dict) else {}
-            result: dict[str, Any] = {}
-            for key, child_schema in items.items():
-                child_current = current_map.get(key, child_schema.get("default"))
-                child_value = payload[key] if key in payload else child_current
-                result[key] = self._sanitize_value(child_value, child_schema, child_current)
-            return result
-
-        if field_type == "bool":
-            parsed = parse_bool(value, default=None)
-            if parsed is None:
+    def _sanitize_value(self, value: Any, schema: dict[str, Any], current: Any = None) -> Any:
+        match schema.get("type", "string"):
+            case "object":
+                payload = value if isinstance(value, dict) else {}
+                current_map = current if isinstance(current, dict) else {}
+                result: dict[str, Any] = {}
+                for key, child in schema.get("items", {}).items():
+                    child_cur = current_map.get(key, child.get("default"))
+                    result[key] = self._sanitize_value(payload[key] if key in payload else child_cur, child, child_cur)
+                return result
+            case "bool":
+                parsed = parse_bool(value, default=None)
                 # 缺省/非法值回退到当前配置，而不是悄悄改成 False
-                return bool(parse_bool(current, default=False))
-            return parsed
-
-        if field_type == "int":
-            try:
-                parsed = int(value)
-            except (TypeError, ValueError):
-                try:
-                    parsed = int(current)  # type: ignore[arg-type]
-                except (TypeError, ValueError):
-                    parsed = int(schema.get("default", 0))
-            slider = schema.get("slider", {})
-            minimum = slider.get("min")
-            maximum = slider.get("max")
-            if minimum is not None:
-                parsed = max(int(minimum), parsed)
-            if maximum is not None:
-                parsed = min(int(maximum), parsed)
-            return parsed
-
-        if field_type == "list":
-            if value is None:
-                return []
-            if isinstance(value, str):
-                items = re.split(r"[\s\n,，]+", value)
-            elif isinstance(value, list):
-                items = value
-            else:
-                raise ValueError(f"invalid list value: {value}")
-            result = normalize_and_dedupe_strings(str(item) for item in items if str(item).strip())
-            # 带固定选项的列表（复选框组）只保留合法选项，防止脏数据
-            options = schema.get("options")
-            if options:
-                allowed = set()
-                for opt in options:
-                    if isinstance(opt, dict):
-                        allowed.add(str(opt.get("value", "")))
-                    else:
-                        allowed.add(str(opt))
-                result = [item for item in result if item in allowed]
-            return result
-
-        options = schema.get("options")
-        parsed = str(value or "")
-        if options and parsed not in options:
-            return str(current if current is not None else schema.get("default", ""))
-        return parsed
+                return bool(parse_bool(current, default=False)) if parsed is None else parsed
+            case "int":
+                fallback = safe_int(current, safe_int(schema.get("default", 0), 0))
+                parsed = safe_int(value, fallback)
+                slider = schema.get("slider", {})
+                if (minimum := slider.get("min")) is not None:
+                    parsed = max(int(minimum), parsed)
+                if (maximum := slider.get("max")) is not None:
+                    parsed = min(int(maximum), parsed)
+                return parsed
+            case "list":
+                if value is None:
+                    return []
+                if isinstance(value, str):
+                    items = re.split(r"[\s\n,，]+", value)
+                elif isinstance(value, list):
+                    items = value
+                else:
+                    raise ValueError(f"invalid list value: {value}")
+                result = normalize_and_dedupe_strings(str(item) for item in items if str(item).strip())
+                # 带固定选项的列表（复选框组）只保留合法选项，防止脏数据
+                if options := schema.get("options"):
+                    allowed = {
+                        str(opt.get("value", "")) if isinstance(opt, dict) else str(opt)
+                        for opt in options
+                    }
+                    result = [item for item in result if item in allowed]
+                return result
+            case _:
+                options = schema.get("options")
+                parsed = str(value or "")
+                if options and parsed not in options:
+                    return str(current if current is not None else schema.get("default", ""))
+                return parsed

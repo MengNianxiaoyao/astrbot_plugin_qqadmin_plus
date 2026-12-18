@@ -55,18 +55,21 @@ def summary_lines(lottery: Lottery, *, include_prize: bool = True) -> list[str]:
 
 def active_text(lottery: Lottery) -> str:
     lines = ["【进行中的抽奖】", *summary_lines(lottery)]
-    if lottery.mode == "time" and lottery.expire_at:
-        lines.append(f"剩余时间：{time_left_text(lottery)}")
-        lines.append(f"参与人数：{participant_total(lottery)}")
-    elif lottery.mode == "count":
-        lines.append(f"参与人数：{participant_total(lottery)}/{lottery.target_count}")
-    else:
-        cap = lottery.max_participants or 0
-        lines.append(f"参与人数：{participant_total(lottery)}/{cap}")
-        lines.append(f"已中奖：{len(lottery.winners)}/{lottery.copies}")
-        lines.append(f"中奖概率：{instant_chance(lottery):.2%}")
-        if lottery.expire_at:
-            lines.append(f"剩余时间：{time_left_text(lottery, '截止')}")
+    match lottery.mode:
+        case "time" if lottery.expire_at:
+            lines.extend([f"剩余时间：{time_left_text(lottery)}", f"参与人数：{participant_total(lottery)}"])
+        case "count":
+            lines.append(f"参与人数：{participant_total(lottery)}/{lottery.target_count}")
+        case _:
+            lines.extend(
+                [
+                    f"参与人数：{participant_total(lottery)}/{lottery.max_participants or 0}",
+                    f"已中奖：{len(lottery.winners)}/{lottery.copies}",
+                    f"中奖概率：{instant_chance(lottery):.2%}",
+                ]
+            )
+            if lottery.expire_at:
+                lines.append(f"剩余时间：{time_left_text(lottery, '截止')}")
     lines.append("发送「/参与抽奖」参加")
     return "\n".join(lines)
 

@@ -42,15 +42,15 @@ class LotteryEngine:
     # ============================== 任务 ==============================
 
     def schedule(self, lottery: Lottery):
-        task = asyncio.create_task(self.wait_and_draw(lottery))
-        self.tasks[lottery.group_id] = task
-        task.add_done_callback(lambda t, gid=lottery.group_id: self._drop_task(self.tasks, gid, t))
+        self._track_task(self.tasks, lottery.group_id, self.wait_and_draw(lottery))
 
     @staticmethod
-    def _drop_task(mapping: dict[str, asyncio.Task], group_id: str, task: asyncio.Task) -> None:
-        """只移除自己那条：同群新任务可能已经覆盖，旧任务回调不能误删新任务。"""
-        if mapping.get(group_id) is task:
-            mapping.pop(group_id, None)
+    def _track_task(mapping: dict[str, asyncio.Task], group_id: str, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        mapping[group_id] = task
+        # 只移除自己那条：同群新任务可能已经覆盖，旧任务回调不能误删新任务
+        task.add_done_callback(lambda t, gid=group_id: mapping.pop(gid, None) if mapping.get(gid) is t else None)
+        return task
 
     def forget_task(self, group_id: str):
         task = self.tasks.get(group_id)
@@ -197,9 +197,7 @@ class LotteryEngine:
         existing = self._draw_retries.get(gid)
         if existing is not None and not existing.done():
             return
-        task = asyncio.create_task(self._retry_draw(lottery, reason))
-        self._draw_retries[gid] = task
-        task.add_done_callback(lambda t, gid=gid: self._drop_task(self._draw_retries, gid, t))
+        self._track_task(self._draw_retries, gid, self._retry_draw(lottery, reason))
 
     async def _retry_draw(self, lottery: Lottery, reason: str):
         # 连接可能持续未就绪：保持单任务循环重试，直到开奖成功/被取消；
@@ -287,9 +285,9 @@ class LotteryEngine:
             return
         items = lottery.stock
         lottery.stock = []
-        for idx, (uid, _name) in enumerate(lottery.winners):
-            if idx < len(items) and items[idx]:
-                lottery.pending_items[uid] = items[idx]
+        for (uid, _name), item in zip(lottery.winners, items, strict=False):
+            if item:
+                lottery.pending_items[uid] = item
 
     @staticmethod
     def _take_pending_item(lottery: Lottery, user_id: str) -> str:

@@ -54,7 +54,7 @@ class JoinApprover:
                 if reason:
                     reply += f"\n理由：{reason}"
         self.state.drop_application_by_flag(flag, account)
-        self.state.drop_pending(lambda k, r: r["flag"] == flag and r.get("account", "") == account)
+        self.state.drop_pending_by_flag(flag, account)
         return reply
 
     async def set_approve(self, event: AiocqhttpMessageEvent, extra: str = "", approve: bool = True) -> str | None:
@@ -65,12 +65,8 @@ class JoinApprover:
             return "未引用任何【进群申请】"
 
         account = str(event.get_self_id())
-        entry = self.state.pending.get(f"{account}:{reply_id}") or self.state.pending.get(reply_id)
-        if entry is None and text:
-            flag = self._extract_field(text, "flag：")
-            entry = next(
-                (r for r in self.state.pending.values() if r["flag"] == flag and r.get("account") == account), None
-            )
+        flag = self._extract_field(text, "flag：") if text else None
+        entry = self.state.find_pending(account, reply_id=reply_id, flag=flag)
         if entry is None:
             return "未找到已登记的进群申请，申请可能已失效或已被处理"
         entry_account = entry.get("account", "")

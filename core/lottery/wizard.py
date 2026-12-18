@@ -96,138 +96,128 @@ class LotteryWizard:
 
         @session_waiter(timeout=WIZARD_TIMEOUT)
         async def waiter(controller: SessionController, wait_event: AiocqhttpMessageEvent):
+            async def send(msg: str):
+                await wait_event.send(wait_event.plain_result(msg))
+
+            async def retry(msg: str):
+                await send(msg)
+                controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
+
             text = wait_event.get_message_str().strip()
             if text in {"取消", "取消抽奖", "退出"}:
-                await wait_event.send(wait_event.plain_result("已取消创建抽奖"))
+                await send("已取消创建抽奖")
                 controller.stop()
                 return
 
-            if step["name"] == "prize":
-                error = validate_prize(text)
-                if error:
-                    await wait_event.send(wait_event.plain_result(error))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["prize"] = " ".join(text.split())
-                step["name"] = "mode"
-                await wait_event.send(wait_event.plain_result(MODE_PROMPT))
+            match step["name"]:
+                case "prize":
+                    if error := validate_prize(text):
+                        await retry(error)
+                        return
+                    data["prize"] = " ".join(text.split())
+                    step["name"] = "mode"
+                    await send(MODE_PROMPT)
 
-            elif step["name"] == "mode":
-                parsed = parse_draw_mode(text, h.tz)
-                if parsed is None:
-                    await wait_event.send(wait_event.plain_result(f"无法识别开奖方式。\n{MODE_PROMPT}"))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["mode"], data["expire_at"], data["target_count"], data["label"], data["duration"] = parsed
-                data["max_participants"] = None
-                step["name"] = "copies"
-                await wait_event.send(wait_event.plain_result(COPIES_PROMPT))
+                case "mode":
+                    parsed = parse_draw_mode(text, h.tz)
+                    if parsed is None:
+                        await retry(f"无法识别开奖方式。\n{MODE_PROMPT}")
+                        return
+                    data["mode"], data["expire_at"], data["target_count"], data["label"], data["duration"] = parsed
+                    data["max_participants"] = None
+                    step["name"] = "copies"
+                    await send(COPIES_PROMPT)
 
-            elif step["name"] == "copies":
-                copies = validate_copies(text)
-                if copies is None:
-                    await wait_event.send(wait_event.plain_result(f"份数需为 1~{MAX_COPIES} 的整数，请重新输入"))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["copies"] = copies
-                if data["mode"] == "instant":
-                    step["name"] = "cap"
-                    await wait_event.send(
-                        wait_event.plain_result(CAP_PROMPT.format(copies=copies, max_cap=MAX_PARTICIPANTS))
-                    )
-                else:
+                case "copies":
+                    copies = validate_copies(text)
+                    if copies is None:
+                        await retry(f"份数需为 1~{MAX_COPIES} 的整数，请重新输入")
+                        return
+                    data["copies"] = copies
+                    if data["mode"] == "instant":
+                        step["name"] = "cap"
+                        await send(CAP_PROMPT.format(copies=copies, max_cap=MAX_PARTICIPANTS))
+                    else:
+                        step["name"] = "delivery"
+                        await send(DELIVERY_PROMPT)
+
+                case "cap":
+                    cap = validate_cap(text, data["copies"])
+                    if cap is None:
+                        await retry(f"参与人数上限需为 {data['copies']}~{MAX_PARTICIPANTS} 的整数，请重新输入")
+                        return
+                    data["max_participants"] = cap
+                    step["name"] = "deadline"
+                    await send(DEADLINE_PROMPT)
+
+                case "deadline":
+                    parsed = parse_deadline(text, h.tz, "截止")
+                    if parsed is None:
+                        await retry(TIME_ERROR_PROMPT)
+                        return
+                    data["expire_at"], data["duration"], data["deadline_label"] = parsed
                     step["name"] = "delivery"
-                    await wait_event.send(wait_event.plain_result(DELIVERY_PROMPT))
+                    await send(DELIVERY_PROMPT)
 
-            elif step["name"] == "cap":
-                cap = validate_cap(text, data["copies"])
-                if cap is None:
-                    await wait_event.send(
-                        wait_event.plain_result(
-                            f"参与人数上限需为 {data['copies']}~{MAX_PARTICIPANTS} 的整数，请重新输入"
-                        )
-                    )
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["max_participants"] = cap
-                step["name"] = "deadline"
-                await wait_event.send(wait_event.plain_result(DEADLINE_PROMPT))
+                case "delivery":
+                    delivery = parse_delivery(text)
+                    if delivery is None:
+                        await retry(f"无法识别发放方式。\n{DELIVERY_PROMPT}")
+                        return
+                    data["delivery"] = delivery
+                    if delivery == "manual":
+                        data["stock"] = []
+                        if not await enter_groups(wait_event):
+                            controller.stop()
+                            return
+                    else:
+                        step["name"] = "stock"
+                        await send(STOCK_PROMPT.format(copies=data["copies"]))
 
-            elif step["name"] == "deadline":
-                parsed = parse_deadline(text, h.tz, "截止")
-                if parsed is None:
-                    await wait_event.send(wait_event.plain_result(TIME_ERROR_PROMPT))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["expire_at"], data["duration"], data["deadline_label"] = parsed
-                step["name"] = "delivery"
-                await wait_event.send(wait_event.plain_result(DELIVERY_PROMPT))
-
-            elif step["name"] == "delivery":
-                delivery = parse_delivery(text)
-                if delivery is None:
-                    await wait_event.send(wait_event.plain_result(f"无法识别发放方式。\n{DELIVERY_PROMPT}"))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["delivery"] = delivery
-                if delivery == "manual":
-                    data["stock"] = []
+                case "stock":
+                    items, error = parse_stock(text, data["copies"])
+                    if error:
+                        await retry(error)
+                        return
+                    data["stock"] = items
+                    await send(f"已存入 {len(items)} 份奖品。")
                     if not await enter_groups(wait_event):
                         controller.stop()
                         return
-                else:
-                    step["name"] = "stock"
-                    await wait_event.send(wait_event.plain_result(STOCK_PROMPT.format(copies=data["copies"])))
 
-            elif step["name"] == "stock":
-                items, error = parse_stock(text, data["copies"])
-                if error:
-                    await wait_event.send(wait_event.plain_result(error))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["stock"] = items
-                await wait_event.send(wait_event.plain_result(f"已存入 {len(items)} 份奖品。"))
-                if not await enter_groups(wait_event):
+                case "groups":
+                    groups, error = self._select_groups(text, data["candidates"])
+                    if error:
+                        await retry(error)
+                        return
+                    data["groups"] = groups
+                    locked.update(groups)
+                    h.wizards.update(groups)
+                    step["name"] = "threshold"
+                    await send(THRESHOLD_PROMPT)
+
+                case _:
+                    parsed = parse_threshold(text)
+                    if parsed is None:
+                        await retry(f"无法识别门槛。\n{THRESHOLD_PROMPT}")
+                        return
+                    data["min_level"], data["titles"], data["threshold_all"] = parsed
+                    try:
+                        lottery = await h.engine.create(sender_id, data)
+                    except LotteryConflictError as e:
+                        # 选择期间群被另一场抽奖占用：解除旧选择，回到群选择步骤
+                        old_groups = data.pop("groups", [])
+                        locked.difference_update(old_groups)
+                        h.wizards.difference_update(old_groups)
+                        step["name"] = "groups"
+                        await send(f"群 {'、'.join(e.groups)} 刚被其他抽奖占用，请重新选择参与群")
+                        await self._send_group_choices(wait_event, data["candidates"])
+                        controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
+                        return
+                    await h.save(immediate=True)
+                    await h.engine.announce_start(wait_event, lottery)
                     controller.stop()
                     return
-
-            elif step["name"] == "groups":
-                groups, error = self._select_groups(text, data["candidates"])
-                if error:
-                    await wait_event.send(wait_event.plain_result(error))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["groups"] = groups
-                locked.update(groups)
-                h.wizards.update(groups)
-                step["name"] = "threshold"
-                await wait_event.send(wait_event.plain_result(THRESHOLD_PROMPT))
-
-            else:
-                parsed = parse_threshold(text)
-                if parsed is None:
-                    await wait_event.send(wait_event.plain_result(f"无法识别门槛。\n{THRESHOLD_PROMPT}"))
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                data["min_level"], data["titles"], data["threshold_all"] = parsed
-                try:
-                    lottery = await h.engine.create(sender_id, data)
-                except LotteryConflictError as e:
-                    # 选择期间群被另一场抽奖占用：解除旧选择，回到群选择步骤
-                    old_groups = data.pop("groups", [])
-                    locked.difference_update(old_groups)
-                    h.wizards.difference_update(old_groups)
-                    step["name"] = "groups"
-                    await wait_event.send(
-                        wait_event.plain_result(f"群 {'、'.join(e.groups)} 刚被其他抽奖占用，请重新选择参与群")
-                    )
-                    await self._send_group_choices(wait_event, data["candidates"])
-                    controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
-                    return
-                await h.save(immediate=True)
-                await h.engine.announce_start(wait_event, lottery)
-                controller.stop()
-                return
 
             controller.keep(WIZARD_TIMEOUT, reset_timeout=True)
 

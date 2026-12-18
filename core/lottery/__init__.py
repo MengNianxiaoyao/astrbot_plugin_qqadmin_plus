@@ -71,25 +71,10 @@ class LotteryHandle:
         await self.store.save(self.snapshot, immediate)
 
     def _active_values(self) -> list[Lottery]:
-        seen: set[int] = set()
-        values: list[Lottery] = []
-        for lottery in self.active.values():
-            if id(lottery) in seen:
-                continue
-            seen.add(id(lottery))
-            values.append(lottery)
-        return values
+        return list({id(lottery): lottery for lottery in self.active.values()}.values())
 
     def _history_values(self) -> list[Lottery]:
-        seen: set[str] = set()
-        values: list[Lottery] = []
-        for records in self.history.values():
-            for item in records:
-                if item.id in seen:
-                    continue
-                seen.add(item.id)
-                values.append(item)
-        return values
+        return list({item.id: item for records in self.history.values() for item in records}.values())
 
     def _restore_history(self, raw_history: list, raw_index: dict):
         by_id: dict[str, Lottery] = {}
@@ -195,18 +180,13 @@ class LotteryHandle:
         if lottery.min_level and lottery.titles:
             level_ok = level >= lottery.min_level
             title_ok = title in lottery.titles
-            passed = (level_ok and title_ok) if lottery.threshold_all else (level_ok or title_ok)
-            if passed:
+            if (level_ok and title_ok) if lottery.threshold_all else (level_ok or title_ok):
                 return None
             allowed = "/".join(f"「{item}」" for item in lottery.titles)
-            if lottery.threshold_all:
-                return (
-                    f"参与门槛：群等级需不低于 {lottery.min_level} 级"
-                    f"且群头衔需为 {allowed} 之一（你当前 {level} 级、头衔：{title or '无'}）"
-                )
+            joiner = "且群头衔需为" if lottery.threshold_all else "或群头衔为"
             return (
                 f"参与门槛：群等级需不低于 {lottery.min_level} 级"
-                f"或群头衔为 {allowed} 之一（你当前 {level} 级、头衔：{title or '无'}）"
+                f"{joiner} {allowed} 之一（你当前 {level} 级、头衔：{title or '无'}）"
             )
         if lottery.min_level and level < lottery.min_level:
             return f"参与门槛：群等级需不低于 {lottery.min_level} 级（你当前 {level} 级）"
@@ -249,18 +229,14 @@ class LotteryHandle:
             return ["请私聊机器人发送「领奖」领取预存奖品"]
         await self.ensure_ready()
         user_id = str(event.get_sender_id())
-        texts: list[str] = []
-        claimed = False
-        for lottery in [*self._active_values(), *self._history_values()]:
-            item = lottery.pending_items.pop(user_id, None)
-            if not item:
-                continue
-            texts.append(f"【{lottery.prize}】\n{item}")
-            claimed = True
+        texts = [
+            f"【{lottery.prize}】\n{item}"
+            for lottery in [*self._active_values(), *self._history_values()]
+            if (item := lottery.pending_items.pop(user_id, None))
+        ]
         if not texts:
             return ["没有待领取的奖品"]
-        if claimed:
-            await self.save(immediate=True)
+        await self.save(immediate=True)
         return texts
 
     async def query_lottery(

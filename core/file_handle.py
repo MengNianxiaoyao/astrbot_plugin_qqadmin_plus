@@ -39,7 +39,7 @@ def _friendly_errors(action: str):
     return decorator
 
 
-@dataclass
+@dataclass(slots=True)
 class RootFiles:
     """一次根目录快照：文件/文件夹元数据与序号映射，命令内复用避免重复 RPC。"""
 
@@ -57,12 +57,15 @@ class FileHandle:
         response = await event.bot.get_group_root_files(group_id=int(event.get_group_id()))
         folders = extract_dicts(response, "folders")
         files = extract_dicts(response, "files")
-        _, mapping = self._build_listing(folders, files)
-        return RootFiles(folders=folders, files=files, mapping=mapping)
+        return RootFiles(folders=folders, files=files, mapping=self._build_mapping(folders, files))
 
     @staticmethod
     def _find_folder(root: RootFiles, folder_name: str) -> dict | None:
         return next((folder for folder in root.folders if folder.get("folder_name") == folder_name), None)
+
+    @staticmethod
+    def _find_file(files: list[dict], file_name: str) -> dict | None:
+        return next((file for file in files if file.get("file_name") == file_name), None)
 
     async def _load_folder_files(self, event: AiocqhttpMessageEvent, root: RootFiles, folder: dict) -> list[dict]:
         """读取文件夹内容；同一命令内按文件夹名缓存，序号解析与后续操作共用一次请求。"""
@@ -96,84 +99,58 @@ class FileHandle:
         if not path:
             return None, None
         mapping = root.mapping
+        folder_names = {name for kind, name in mapping.values() if kind == "folder"}
+        file_names = {name for kind, name in mapping.values() if kind == "file"}
 
         # 兼容“文件夹 文件名”；真实名称含空格时按名称处理，含歧义可用 / 明确分隔。
-        if (
-            "/" not in path
-            and not any(item.get("folder_name") == path for item in root.folders)
-            and not any(item.get("file_name") == path for item in root.files)
-        ):
+        if "/" not in path and path not in folder_names and path not in file_names:
             parts = path.split(maxsplit=1)
             if len(parts) == 2:
                 path = "/".join(parts)
 
-        def resolve_index(index: str, kind_filter: str | None = None) -> tuple[str | None, str | None]:
-            """根据序号解析文件夹名或文件名，可选过滤类型，返回(kind, name)"""
-            if not index.isdigit():
-                return None, None
-            idx = int(index)
-            if idx not in mapping:
-                return None, None
-            kind, name = mapping[idx]
-            if kind_filter and kind != kind_filter:
-                return None, None
-            return kind, name
-
         if "/" in path:
             left, right = path.split("/", 1)
+            entry = mapping.get(int(left)) if left.isdigit() else None
+            folder_name = entry[1] if entry and entry[0] == "folder" else left
 
-            # 先解析左边文件夹
-            _, folder_name = resolve_index(left, "folder")
-            folder_name = folder_name or left  # 左边不是数字就直接当字符串用
-
-            # 如果右边是数字，需要进入对应文件夹再解析（复用根目录快照与文件夹缓存）
+            # 右边为数字时进入对应文件夹按序号解析（复用根目录快照与文件夹缓存）
             if right.isdigit() and folder_name:
-                target_folder = self._find_folder(root, folder_name)
-                if target_folder:
+                if target_folder := self._find_folder(root, folder_name):
                     files = await self._load_folder_files(event, root, target_folder)
-                    _, file_mapping = self._build_listing([], files)
                     idx = int(right)
-                    if idx in file_mapping and file_mapping[idx][0] == "file":
-                        file_name = file_mapping[idx][1]
-                        return folder_name, file_name
-
-            # 如果右边不是纯数字或者没解析到，就直接当文件名
+                    if 1 <= idx <= len(files):
+                        return folder_name, files[idx - 1].get("file_name", "")
             return folder_name, right
 
-        else:
-            # 先按实际目录判断，避免含点的文件夹名（如 v1.0）被误判为文件
-            folder_names = {name for kind, name in mapping.values() if kind == "folder"}
-            file_names = {name for kind, name in mapping.values() if kind == "file"}
-            if path in folder_names:
-                return path, None
-            if path in file_names:
-                return None, path
-            if path.isdigit():
-                idx = int(path)
-                if idx in mapping:
-                    kind, name = mapping[idx]
-                    return (name, None) if kind == "folder" else (None, name)
-                return None, None
-            # 兜底：含点按文件，否则按文件夹
-            return (None, path) if "." in path else (path, None)
+        # 先按实际目录判断，避免含点的文件夹名（如 v1.0）被误判为文件
+        if path in folder_names:
+            return path, None
+        if path in file_names:
+            return None, path
+        if path.isdigit():
+            if entry := mapping.get(int(path)):
+                kind, name = entry
+                return (name, None) if kind == "folder" else (None, name)
+            return None, None
+        # 兜底：含点按文件，否则按文件夹
+        return (None, path) if "." in path else (path, None)
 
-    def _build_listing(self, folders: list[dict], files: list[dict], title: str = "") -> tuple[str, dict]:
-        """从文件夹/文件对象构造展示文本与序号映射，每个文件夹下文件序号从 1 开始。"""
-        info = [title]
-        mapping: dict[int, tuple[str, str]] = {}
+    @staticmethod
+    def _build_mapping(folders: list[dict], files: list[dict]) -> dict[int, tuple[str, str]]:
+        entries = [("folder", f.get("folder_name", "")) for f in folders] + [
+            ("file", f.get("file_name", "")) for f in files
+        ]
+        return dict(enumerate(entries, start=1))
 
-        idx = 1
-        for folder in folders:
-            info.append(f"▶{idx}. {folder.get('folder_name', '未知')}")
-            mapping[idx] = ("folder", folder.get("folder_name", ""))
-            idx += 1
-
-        for file in files:
-            info.append(f"📄{idx}. {file.get('file_name', '未知')}")
-            mapping[idx] = ("file", file.get("file_name", ""))
-            idx += 1
-
-        return "\n".join(info), mapping
+    @staticmethod
+    def _build_listing(folders: list[dict], files: list[dict], title: str = "") -> str:
+        """从文件夹/文件对象构造展示文本，每个文件夹下文件序号从 1 开始。"""
+        lines = [title]
+        for idx, folder in enumerate(folders, start=1):
+            lines.append(f"▶{idx}. {folder.get('folder_name', '未知')}")
+        for idx, file in enumerate(files, start=len(folders) + 1):
+            lines.append(f"📄{idx}. {file.get('file_name', '未知')}")
+        return "\n".join(lines)
 
     def _format_file_info(self, file: dict) -> str:
         """格式化文件信息"""
@@ -182,14 +159,14 @@ class FileHandle:
             size = int(file.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
-        if size < 1024**2:
-            lines.append(f"文件大小: {size / 1024:.2f} KB")
-        else:
-            lines.append(f"文件大小: {size / (1024**2):.2f} MB")
-
-        lines.append(f"上传者：{file.get('uploader_name', '未知')}({file.get('uploader', '未知')})")
-        lines.append(f"下载次数：{file.get('download_times', '未知')}")
-
+        size_str = f"{size / 1024:.2f} KB" if size < 1024**2 else f"{size / 1024**2:.2f} MB"
+        lines.extend(
+            [
+                f"文件大小: {size_str}",
+                f"上传者：{file.get('uploader_name', '未知')}({file.get('uploader', '未知')})",
+                f"下载次数：{file.get('download_times', '未知')}",
+            ]
+        )
         if upload_time := file.get("upload_time", 0):
             lines.append(f"上传时间：{format_time(upload_time, '%Y-%m-%d %H:%M:%S')}")
         dead_time = file.get("dead_time") or 0
@@ -209,31 +186,27 @@ class FileHandle:
         if not target_folder:
             return None, None
         files = await self._load_folder_files(event, root, target_folder)
-        file = next((f for f in files if f.get("file_name") == file_name), None)
-        return target_folder, file
+        return target_folder, self._find_file(files, file_name)
 
-    async def _save_temp_file(self, event: AiocqhttpMessageEvent, file_name: str):
+    async def _save_temp_file(self, event: AiocqhttpMessageEvent, file_name: str) -> Path | None:
         """获取文件URL并下载，返回保存路径"""
-        chain = event.message_obj.message
-        reply_seg = next((item for item in chain if isinstance(item, Reply)), None)
-        reply_chain = reply_seg.chain if reply_seg else None
-        seg = next((item for item in (reply_chain or []) if isinstance(item, File | Image | Video)), None)
-        if seg:
-            if url := getattr(seg, "url", None) or getattr(seg, "file", None):
-                logger.info(f"正在从URL下载文件：{url}")
-                # 文件名可能源自用户输入：取 basename 并清洗，杜绝 '..' 路径穿越逃出 data_dir
-                safe_name = re.split(r"[\\/]", str(file_name))[-1].strip()
-                safe_name = re.sub(r'[<>:"|?*]', "_", safe_name)
-                if not safe_name or safe_name in {".", ".."}:
-                    logger.error(f"非法文件名，已拒绝保存：{file_name}")
-                    return None
-                file_path = self.data_dir / f"{generate_timestamp_id()}_{safe_name}"
-                # 只认本次下载结果：同名旧文件残留时不能当成本次上传内容
-                if await download_file(url, file_path):
-                    return file_path
-                logger.error(f"下载文件失败：{url}")
-            else:
-                return None
+        reply_seg = next((item for item in event.message_obj.message if isinstance(item, Reply)), None)
+        seg = next((item for item in (reply_seg.chain or [] if reply_seg else []) if isinstance(item, File | Image | Video)), None)
+        url = (getattr(seg, "url", None) or getattr(seg, "file", None)) if seg else None
+        if not url:
+            return None
+        logger.info(f"正在从URL下载文件：{url}")
+        # 文件名可能源自用户输入：取 basename 并清洗，杜绝 '..' 路径穿越逃出 data_dir
+        safe_name = re.sub(r'[<>:"|?*]', "_", re.split(r"[\\/]", str(file_name))[-1].strip())
+        if not safe_name or safe_name in {".", ".."}:
+            logger.error(f"非法文件名，已拒绝保存：{file_name}")
+            return None
+        file_path = self.data_dir / f"{generate_timestamp_id()}_{safe_name}"
+        # 只认本次下载结果：同名旧文件残留时不能当成本次上传内容
+        if await download_file(url, file_path):
+            return file_path
+        logger.error(f"下载文件失败：{url}")
+        return None
 
     async def _ensure_folder(self, event: AiocqhttpMessageEvent, root: RootFiles, folder_name: str):
         """
@@ -313,71 +286,47 @@ class FileHandle:
             return "请指定要删除的文件夹或文件"
         group_id = int(event.get_group_id())
 
-        # 删除文件
         if file_name:
-            file = None
             if folder_name:
                 target_folder, file = await self._get_file_in_folder(event, root, folder_name, file_name)
                 if not target_folder or not file:
                     return f"{path} 不存在"
             else:
-                file = next((f for f in root.files if f.get("file_name") == file_name), None)
+                file = self._find_file(root.files, file_name)
             if file:
                 payload = {"group_id": group_id, "file_id": file["file_id"]}
                 if file.get("busid"):
                     payload["busid"] = file["busid"]
                 await event.bot.delete_group_file(**payload)
                 return f"已删除群文件：📄{file_name}"
+            return "未找到要删除的群文件或文件夹"
 
-        # 删除文件夹
-        elif folder_name and not file_name:
-            if target_folder := self._find_folder(root, folder_name):
-                await event.bot.delete_group_folder(group_id=group_id, folder_id=target_folder["folder_id"])
-                return f"已删除群文件夹：▶{folder_name}"
-            else:
-                return f"群文件夹【{folder_name}】不存在"
-        return "未找到要删除的群文件或文件夹"
+        if target_folder := self._find_folder(root, folder_name):
+            await event.bot.delete_group_folder(group_id=group_id, folder_id=target_folder["folder_id"])
+            return f"已删除群文件夹：▶{folder_name}"
+        return f"群文件夹【{folder_name}】不存在"
 
     @_friendly_errors("查看群文件")
     async def view_group_file(self, event: AiocqhttpMessageEvent, path) -> str:
         """查看群文件/目录，path 可以是 文件夹名、文件名 或 文件夹名/文件名"""
         root = await self._load_root(event)
         if not path:
-            # 查看根目录
-            text, _ = self._build_listing(root.folders, root.files, "【群文件根目录】")
-            return text
+            return self._build_listing(root.folders, root.files, "【群文件根目录】")
 
         folder_name, file_name = await self._resolve_path(event, root, str(path))
-
-        if folder_name and file_name:
-            target_folder, file = await self._get_file_in_folder(event, root, folder_name, file_name)
-            if not file:
-                return f"未能找到群文件：📄{file_name}"
-            return self._format_file_info(file)
-
-        if folder_name and not file_name:
-            target_folder = self._find_folder(root, folder_name)
-            if target_folder:
-                files = await self._load_folder_files(event, root, target_folder)
-                text, _ = self._build_listing([], files, f"【{folder_name}】")
-                return text
-            else:
-                # 根目录单文件
-                if file := next(
-                    (f for f in root.files if folder_name == f.get("file_name")),
-                    None,
-                ):
+        match (bool(folder_name), bool(file_name)):
+            case (True, True):
+                _, file = await self._get_file_in_folder(event, root, folder_name, file_name)
+                return self._format_file_info(file) if file else f"未能找到群文件：📄{file_name}"
+            case (True, False):
+                if target_folder := self._find_folder(root, folder_name):
+                    files = await self._load_folder_files(event, root, target_folder)
+                    return self._build_listing([], files, f"【{folder_name}】")
+                if file := self._find_file(root.files, folder_name):
                     return self._format_file_info(file)
-                else:
-                    return f"未能找到【{folder_name}】"
-        elif not folder_name and file_name:
-            # 根目录文件
-            if file := next(
-                (f for f in root.files if file_name == f.get("file_name")),
-                None,
-            ):
-                return self._format_file_info(file)
-
-            else:
-                return f"未能找到群文件：📄{file_name}"
-        return "未找到群文件"
+                return f"未能找到【{folder_name}】"
+            case (False, True):
+                file = self._find_file(root.files, file_name)
+                return self._format_file_info(file) if file else f"未能找到群文件：📄{file_name}"
+            case _:
+                return "未找到群文件"

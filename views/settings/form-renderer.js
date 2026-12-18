@@ -35,27 +35,21 @@ function setByPath(target, path, value) {
   });
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
 function buildCollapseShell(titleText, titleClassName = "section-title") {
-  const wrapper = document.createElement("section");
-  wrapper.className = "form-object is-collapsible";
-
-  const toggle = document.createElement("button");
+  const wrapper = el("section", "form-object is-collapsible");
+  const toggle = el("button", "form-object-toggle");
   toggle.type = "button";
-  toggle.className = "form-object-toggle";
-
-  const copy = document.createElement("span");
-  copy.className = "form-object-toggle-copy section-head";
-
-  const title = document.createElement("span");
-  title.className = titleClassName;
-  title.textContent = titleText;
-  copy.appendChild(title);
-
-  const action = document.createElement("span");
-  action.className = "form-object-toggle-action";
-
-  const body = document.createElement("div");
-  body.className = "form-object-body";
+  const copy = el("span", "form-object-toggle-copy section-head");
+  copy.appendChild(el("span", titleClassName, titleText));
+  const action = el("span", "form-object-toggle-action");
+  const body = el("div", "form-object-body");
 
   toggle.append(copy, action);
   wrapper.append(toggle, body);
@@ -87,10 +81,7 @@ function buildField(path, key, schema, value, options = {}) {
       // 对象即独立设置组：标题使用组级高亮样式
       const shell = buildCollapseShell(schema.description || key, "section-title section-group-title");
       if (schema.hint) {
-        const hint = document.createElement("span");
-        hint.className = "section-hint";
-        hint.textContent = schema.hint;
-        shell.copy.appendChild(hint);
+        shell.copy.appendChild(el("span", "section-hint", schema.hint));
       }
       shell.toggle.disabled = disabled;
       if (!objectCollapsedState.has(path)) {
@@ -102,91 +93,53 @@ function buildField(path, key, schema, value, options = {}) {
         objectCollapsedState.set(path, collapsed);
       });
       shell.body.appendChild(buildChildGrid(schema, value, path, options));
-      if (disabled) {
-        shell.wrapper.classList.add("is-disabled");
-      }
+      shell.wrapper.classList.toggle("is-disabled", disabled);
       return shell.wrapper;
     }
 
-    const wrapper = document.createElement("section");
-    wrapper.className = "form-object";
-    if (disabled) {
-      wrapper.classList.add("is-disabled");
-    }
-    const header = document.createElement("div");
-    header.className = "section-head";
-
-    const title = document.createElement("div");
-    title.className = "section-title";
-    title.textContent = schema.description || key;
-    header.appendChild(title);
-
+    const wrapper = el("section", "form-object");
+    wrapper.classList.toggle("is-disabled", disabled);
+    const header = el("div", "section-head");
+    header.appendChild(el("div", "section-title", schema.description || key));
     if (schema.hint) {
-      const hint = document.createElement("div");
-      hint.className = "section-hint";
-      hint.textContent = schema.hint;
-      header.appendChild(hint);
+      header.appendChild(el("div", "section-hint", schema.hint));
     }
-
-    wrapper.appendChild(header);
-    wrapper.appendChild(buildChildGrid(schema, value, path, options));
+    wrapper.append(header, buildChildGrid(schema, value, path, options));
     return wrapper;
   }
 
   // 复选框组含多个可点击控件且内层已是 label，外层必须用 div：
   // label 嵌套 label 是非法 HTML，点击空白/文字会误触发第一个复选框
   const useDivWrapper = type === "list" && (schema.options?.length || 0) > 0;
-  const field = document.createElement(useDivWrapper ? "div" : "label");
-  field.className = "field";
-  if (type === "bool") {
-    field.classList.add("checkbox-field");
-  }
-  if (disabled) {
-    field.classList.add("is-disabled");
-  }
+  const field = el(useDivWrapper ? "div" : "label", "field");
+  field.classList.toggle("checkbox-field", type === "bool");
+  field.classList.toggle("is-disabled", disabled);
 
-  const copy = document.createElement("div");
-  copy.className = "field-copy";
-
-  const label = document.createElement("div");
-  label.className = "field-label";
-  label.textContent = schema.description || key;
-  copy.appendChild(label);
-
+  const copy = el("div", "field-copy");
+  copy.appendChild(el("div", "field-label", schema.description || key));
   if (schema.hint) {
-    const hint = document.createElement("div");
-    hint.className = "field-hint";
-    hint.textContent = schema.hint;
-    copy.appendChild(hint);
+    copy.appendChild(el("div", "field-hint", schema.hint));
   }
-
   field.appendChild(copy);
 
-  const control = document.createElement("div");
-  control.className = "field-control";
+  const control = el("div", "field-control");
 
   let input;
   if (type === "bool") {
-    const shell = document.createElement("span");
-    shell.className = "switch";
+    const shell = el("span", "switch");
     input = document.createElement("input");
     input.type = "checkbox";
     input.checked = Boolean(value);
-    const slider = document.createElement("span");
-    slider.className = "slider";
-    shell.appendChild(input);
-    shell.appendChild(slider);
+    shell.append(input, el("span", "slider"));
     control.appendChild(shell);
   } else if ((type === "string" || type === "text") && schema.options?.length) {
     // 仅字符串类型支持单选下拉；list+options 走下面的复选框组
     input = document.createElement("select");
+    const current = String(value ?? schema.default ?? "");
     schema.options.forEach((option) => {
-      const node = document.createElement("option");
+      const node = el("option", "", option);
       node.value = option;
-      node.textContent = option;
-      if (String(value ?? schema.default ?? "") === option) {
-        node.selected = true;
-      }
+      node.selected = current === option;
       input.appendChild(node);
     });
     control.appendChild(input);
@@ -194,10 +147,8 @@ function buildField(path, key, schema, value, options = {}) {
     input = document.createElement("input");
     input.type = "number";
     input.value = String(value ?? schema.default ?? 0);
-    if (schema.slider) {
-      if (schema.slider.min !== undefined) input.min = schema.slider.min;
-      if (schema.slider.max !== undefined) input.max = schema.slider.max;
-      if (schema.slider.step !== undefined) input.step = schema.slider.step;
+    for (const attr of ["min", "max", "step"]) {
+      if (schema.slider?.[attr] !== undefined) input[attr] = schema.slider[attr];
     }
     control.appendChild(input);
   } else if (type === "list") {
@@ -208,13 +159,11 @@ function buildField(path, key, schema, value, options = {}) {
         (Array.isArray(value) ? value : []).map((item) => String(item))
       );
       const labels = Array.isArray(schema.labels) ? schema.labels : [];
-      const group = document.createElement("div");
-      group.className = "check-group";
+      const group = el("div", "check-group");
       schema.options.forEach((option, optionIndex) => {
         const optionValue = String(option?.value ?? option);
         const optionLabel = option?.label ?? option?.description ?? labels[optionIndex] ?? optionValue;
-        const label = document.createElement("label");
-        label.className = "check-item";
+        const label = el("label", "check-item");
         const box = document.createElement("input");
         box.type = "checkbox";
         box.value = optionValue;
@@ -262,11 +211,7 @@ const collapsedSections = new Set();
 const objectCollapsedState = new Map();
 
 function buildFieldsGrid(entries, values, normalizedOptions) {
-  const grid = document.createElement("div");
-  grid.className = "field-grid";
-  if (normalizedOptions.singleColumn) {
-    grid.classList.add("single-column");
-  }
+  const grid = el("div", "field-grid");
   entries.forEach(({ path, key, schema: fieldSchema }) => {
     grid.appendChild(
       buildField(
@@ -297,10 +242,7 @@ function buildCollapsibleSection(section, entries, values, normalizedOptions) {
   const shell = buildCollapseShell(section, "section-title section-group-title");
   const hintText = normalizedOptions.groups?.[section]?.hint;
   if (hintText) {
-    const hint = document.createElement("span");
-    hint.className = "section-hint";
-    hint.textContent = hintText;
-    shell.copy.appendChild(hint);
+    shell.copy.appendChild(el("span", "section-hint", hintText));
   }
   let collapsed = collapsedSections.has(section);
   bindCollapseToggle(shell, () => collapsed, () => {

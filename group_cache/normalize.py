@@ -60,18 +60,19 @@ def build_avatar(group_id: str) -> str:
 
 def normalize_bot_role(value: Any) -> str:
     role = str(value or "").strip().lower()
-    if role in {"owner", "admin", "member"}:
-        return role
-    return "unknown"
+    return role if role in {"owner", "admin", "member"} else "unknown"
+
+
+def _group_sort_key(item: dict[str, Any]) -> tuple[int, bool, int, str]:
+    gid = str(item.get("group_id", ""))
+    is_num = gid.isdigit()
+    return (
+        BOT_ROLE_PRIORITY.get(str(item.get("bot_role", "unknown")), 2),
+        not is_num,
+        int(gid) if is_num else 0,
+        item.get("group_name", ""),
+    )
 
 
 def sort_groups(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(
-        groups,
-        key=lambda item: (
-            BOT_ROLE_PRIORITY.get(str(item.get("bot_role", "unknown")), 2),
-            not str(item.get("group_id", "")).isdigit(),
-            int(item["group_id"]) if str(item.get("group_id", "")).isdigit() else 0,
-            item.get("group_name", ""),
-        ),
-    )
+    return sorted(groups, key=_group_sort_key)
