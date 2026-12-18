@@ -78,7 +78,7 @@ async def get_group_member(
 ) -> dict:
     """取群成员资料；超时、接口失败或不在群内时返回空 dict。
 
-    部分框架对非群成员不报错，返回 nickname/card 为空、时间为 0 的占位对象；
+    部分框架对非群成员不报错，返回 nickname/card/title 为空、时间与等级为 0 的占位对象；
     这类结果按“未查到成员”处理，避免误判用户已在群里。
     各调用点用途：
     - `utils.get_nickname`：取群名片/昵称（失败降级 `get_stranger_info`）。
@@ -103,7 +103,8 @@ async def get_group_member(
         return {}
     has_name = any(str(info.get(key) or "").strip() for key in ("nickname", "card", "title"))
     has_time = any((safe_int(info.get(key), 0) or 0) > 0 for key in ("join_time", "last_sent_time"))
-    return info if has_name or has_time else {}
+    has_level = (safe_int(info.get("level"), 0) or 0) > 0
+    return info if has_name or has_time or has_level else {}
 
 
 async def get_group_list(
@@ -167,9 +168,9 @@ async def get_stranger_info(
     user_id: str | int | None,
     timeout_secs: float = 10.0,
 ) -> dict:
-    """取陌生人资料；超时、接口失败或只返回空占位对象时返回空 dict。
+    """取陌生人资料；不存在的用户、超时、接口失败或只返回空占位对象时返回空 dict。
 
-    部分框架查不到资料时同样不报错，而是返回 nickname 为空的默认对象。
+    部分框架查不到资料时不报错，而是返回 nickname 与等级全空的默认对象。
     """
     uid = str(user_id or "")
     if client is None or not uid.isdigit():
@@ -181,7 +182,10 @@ async def get_stranger_info(
         return {}
     if not isinstance(info, dict):
         return {}
-    if not str(info.get("nickname") or info.get("nick") or "").strip():
+    has_name = str(info.get("nickname") or info.get("nick") or "").strip()
+    has_level = any((safe_int(info.get(key), 0) or 0) > 0 for key in ("qqLevel", "qq_level", "level"))
+    # 不存在用户/查不到资料时 nickname 与等级全空；真实资料哪怕昵称空白，只要已有正等级也保留
+    if not has_name and not has_level:
         return {}
     return info
 

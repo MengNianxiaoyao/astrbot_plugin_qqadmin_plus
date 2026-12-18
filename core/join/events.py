@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 
 from aiocqhttp import CQHttp
@@ -20,6 +21,17 @@ from ...utils import (
 )
 from .review import JoinReviewer
 from .state import JoinState
+
+# 陌生人资料缺少等级时短暂等待后重试一次（刷新资料失败会退回不含等级的缓存/好友资料）
+_PROFILE_RETRY_DELAY = 0.5
+
+
+def _qq_level(info: dict) -> int | None:
+    """从陌生人资料解析 QQ 等级；隐藏或未获取（含 0 回落）返回 None。"""
+    if info.get("isHideQQLevel"):
+        return None
+    level = safe_int(info.get("qqLevel") or info.get("qq_level") or info.get("level"), None)
+    return level if level and level > 0 else None
 
 
 class JoinEvents:
@@ -102,12 +114,14 @@ class JoinEvents:
         group_name = await self._get_group_name(gid, account)
         self.state.register_application(uid, gid, flag, group_name, account)
         info = await get_stranger_info(client, uid)
+        level = _qq_level(info)
+        if level is None and not info.get("isHideQQLevel"):
+            await asyncio.sleep(_PROFILE_RETRY_DELAY)
+            retry = await get_stranger_info(client, uid)
+            if retry:
+                info = retry
+                level = _qq_level(info)
         nickname = info.get("nickname") or "未知昵称"
-        level = (
-            None
-            if info.get("isHideQQLevel")
-            else safe_int(info.get("qqLevel") or info.get("qq_level") or info.get("level"), None)
-        )
 
         # 判断是否通过（满群时直接拒绝，白名单也不放行）
         approve, reason, code = await self.reviewer.should_approve(gid, uid, account, comment, level, client=client)
